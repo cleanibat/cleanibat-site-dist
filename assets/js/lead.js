@@ -81,4 +81,8 @@
 
   window.dataLayer = window.dataLayer || [];
   window.dataLayer.push(ev);
+  /* GA4 en direct (site/tracking_head.py) : demande de devis réussie */
+  if (typeof window.gtag === "function") {
+    window.gtag("event", "generate_lead", { service: service, value: 1, currency: "EUR" });
+  }
 })();

@@ -253,6 +253,13 @@
         phone_number: el.getAttribute("href").replace("tel:", ""),
         page_path: window.location.pathname,
       });
+      /* GA4 en direct (site/tracking_head.py) : heure, page et provenance de l'appel */
+      if (typeof window.gtag === "function") {
+        window.gtag("event", "phone_click", {
+          page_path: window.location.pathname,
+          link_id: el.getAttribute("data-cta") || el.className || "lien",
+        });
+      }
     });
   });
   document.querySelectorAll('a[href^="mailto:"]').forEach(function (el) {
@@ -261,6 +268,9 @@
         event: "email_click",
         page_path: window.location.pathname,
       });
+      if (typeof window.gtag === "function") {
+        window.gtag("event", "email_click", { page_path: window.location.pathname });
+      }
     });
   });
 
