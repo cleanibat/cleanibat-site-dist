@@ -117,6 +117,7 @@ RewriteRule ^2025/11/20/nettoyage-de-toiture-en-hauts-de-france-prix-et-bonnes-p
 # (aussi présent dans 00-server-original.conf, gardé actif)
 RewriteRule ^2025/11/20/nettoyage-de-toiture-facade-et-terrasse-en-hauts-de-france-le-guide-complet/?$ https://www.cleanibat.fr/articles/guide-complet-nettoyage-exterieur.html [R=301,L,NE]
 RewriteRule ^20[0-9]{2}/[0-9]{2}/[0-9]{2}/ https://www.cleanibat.fr/articles.html [R=301,L,NE]
+RewriteRule ^nettoyage-cailloux(\.html|/)?$ - [G,L]
 # -- redirects_local.tsv
 RewriteRule ^zone-lens(\.html|/)?$ https://www.cleanibat.fr/nettoyage-toiture-lens.html [R=301,L,NE]
 RewriteRule ^zone-arras(\.html|/)?$ https://www.cleanibat.fr/nettoyage-toiture-arras.html [R=301,L,NE]
