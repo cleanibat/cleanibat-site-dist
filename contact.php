@@ -13,8 +13,15 @@
  * un .htaccess « Require all denied ».
  *
  * Déroulé d'un POST :
- *   0. GET ?jeton=1 -> {t, h, b} (no-store) ; autre méthode que POST -> 405 ;
+ *   0. GET ?jeton=1 -> {t, h, b} (no-store) ; GET ?etape=1..5 -> compteur
+ *      d'écrans vus (stats/AAAA-MM.json, sans cookie ni IP) ; GET ?stats=1&cle=…
+ *      -> compteurs (lien dans l'email au gérant) ; autre méthode que POST -> 405 ;
  *      envoi plus gros que post_max_size -> page « photos trop lourdes ».
+ *      POST complement=1 (merci.html) : photos / précision ajoutées à une
+ *      demande existante (ref) -> email « Complément » + complements.csv.
+ *   Formulaire (16/12/2026) : services[] (plusieurs tuiles), nom_complet,
+ *   pro, option, sans case de consentement ; l'ancien format (service,
+ *   prenom, nom, consent) reste accepté pour les pages en cache.
  *   1. Nettoyage (trim, caractères de contrôle, longueurs, listes blanches ;
  *      échappement HTML à l'affichage par cb_h).
  *   2. Robots (rejet SILENCIEUX : même 303 vers /merci.html, ni email ni Make,
@@ -286,18 +293,30 @@ function cb_list($file, array $defaults)
     return $out;
 }
 
-/** Téléphone français -> +33XXXXXXXXX, ou '' si invalide (même règle que devis.js). */
-function cb_phone_e164($raw)
+/**
+ * Téléphone français (+33XXXXXXXXX) ou belge avec indicatif (+32…), '' si invalide
+ * (même règle que devis.js). « +33 (0)6… » accepté.
+ */
+function cb_phone_e164($raw, $cp = '')
 {
-    $d = preg_replace('/[\s.\-()]/u', '', (string) $raw);
-    if (!preg_match('/^(?:\+33|0033|0)([1-79]\d{8})$/', (string) $d, $m)) {
-        return '';
+    $d = str_replace('(0)', '', (string) $raw);
+    $d = preg_replace('/[\s.\-()\/]/u', '', $d);
+    // Code postal belge (4 chiffres) : « 0470 12 34 56 » = numéro belge, pas un fixe français.
+    if (preg_match('/^\d{4}$/', (string) $cp) && preg_match('/^0(\d{8,9})$/', (string) $d, $m)
+        && !preg_match('/(\d)\1{6}/', $m[1])) {
+        return '+32' . $m[1];
     }
-    $nine = $m[1];
-    if (preg_match('/(\d)\1{7}/', $nine) || '0' . $nine === '0123456789') {
-        return '';
+    if (preg_match('/^(?:\+33|0033|0)([1-79]\d{8})$/', (string) $d, $m)) {
+        $nine = $m[1];
+        if (preg_match('/(\d)\1{7}/', $nine) || '0' . $nine === '0123456789') {
+            return '';
+        }
+        return '+33' . $nine;
     }
-    return '+33' . $nine;
+    if (preg_match('/^(?:\+32|0032)(\d{8,9})$/', (string) $d, $m) && !preg_match('/(\d)\1{6}/', $m[1])) {
+        return '+32' . $m[1];
+    }
+    return '';
 }
 
 function cb_phone_national($e164)
@@ -305,7 +324,129 @@ function cb_phone_national($e164)
     if ($e164 === '') {
         return '';
     }
+    if (strpos($e164, '+33') !== 0) {
+        return $e164; // numéro belge : format international
+    }
     return trim(chunk_split('0' . substr($e164, 3), 2, ' '));
+}
+
+/** « Jean-Pierre Dupont » -> array('Jean-Pierre', 'Dupont') ; un seul mot = nom de famille. */
+function cb_split_name($full)
+{
+    $parts = preg_split('/\s+/u', trim((string) $full), -1, PREG_SPLIT_NO_EMPTY);
+    if (!$parts) {
+        return array('', '');
+    }
+    if (count($parts) === 1) {
+        return array('', $parts[0]);
+    }
+    // « DUPONT Jean » : le mot tout en majuscules est le nom de famille.
+    $isUpper = function ($w) {
+        return preg_match_all('/\p{L}/u', $w) >= 2 && mb_strtoupper($w) === $w;
+    };
+    if ($isUpper($parts[0]) && !$isUpper($parts[count($parts) - 1])) {
+        $nom = array_shift($parts);
+        return array(implode(' ', $parts), $nom);
+    }
+    $nom = array_pop($parts);
+    return array(implode(' ', $parts), $nom);
+}
+
+/**
+ * Photos envoyées dans $_FILES['photos'] : contrôle (3 max, 8 Mo chacune,
+ * 20 Mo au total, JPEG/PNG/WebP/HEIC) puis déplacement dans le dossier privé.
+ * Renvoie array(photos enregistrées, notes).
+ */
+function cb_take_photos($leadId)
+{
+    $notes = array();
+    $files = array();
+    $MIME_EXT = array('image/jpeg' => 'jpg', 'image/pjpeg' => 'jpg', 'image/png' => 'png', 'image/webp' => 'webp',
+        'image/heic' => 'heic', 'image/heif' => 'heif', 'image/heic-sequence' => 'heic', 'image/heif-sequence' => 'heif');
+    if (isset($_FILES['photos']) && is_array($_FILES['photos']['name'])) {
+        $P = $_FILES['photos'];
+        $total = 0;
+        $count = count($P['name']);
+        $finfo = function_exists('finfo_open') ? finfo_open(FILEINFO_MIME_TYPE) : false;
+        for ($i = 0; $i < $count; $i++) {
+            $err = (int) $P['error'][$i];
+            if ($err === UPLOAD_ERR_NO_FILE) {
+                continue;
+            }
+            if (count($files) >= 3) {
+                $notes[] = 'photo ignorée (3 photos maximum)';
+                continue;
+            }
+            if ($err === UPLOAD_ERR_INI_SIZE || $err === UPLOAD_ERR_FORM_SIZE || (int) $P['size'][$i] > 8 * 1024 * 1024) {
+                $notes[] = 'photo trop lourde ignorée (8 Mo max)';
+                continue;
+            }
+            if ($err !== UPLOAD_ERR_OK || !is_uploaded_file($P['tmp_name'][$i])) {
+                $notes[] = 'photo non reçue (erreur ' . $err . ')';
+                continue;
+            }
+            if ($total + (int) $P['size'][$i] > 20 * 1024 * 1024) {
+                $notes[] = 'photo ignorée (20 Mo au total)';
+                continue;
+            }
+            $mime = $finfo ? (string) finfo_file($finfo, $P['tmp_name'][$i]) : '';
+            $origExt = strtolower((string) pathinfo((string) $P['name'][$i], PATHINFO_EXTENSION));
+            if (!isset($MIME_EXT[$mime]) && in_array($origExt, array('heic', 'heif'), true)
+                && in_array($mime, array('application/octet-stream', ''), true)) {
+                $mime = 'image/' . $origExt; // anciennes versions de libmagic : HEIC non reconnu
+            }
+            if (!isset($MIME_EXT[$mime])) {
+                $notes[] = 'fichier refusé (format ' . ($mime !== '' ? $mime : 'inconnu') . ')';
+                continue;
+            }
+            $total += (int) $P['size'][$i];
+            $files[] = array('tmp' => $P['tmp_name'][$i], 'type' => $mime, 'ext' => $MIME_EXT[$mime], 'size' => (int) $P['size'][$i]);
+        }
+        if ($finfo) {
+            finfo_close($finfo);
+        }
+    }
+    // Déplacées dans le dossier privé (jamais dans le docroot), nom dérivé du lead.
+    $saved = array();
+    if ($files) {
+        $pdir = cb_private_dir() . '/photos/' . date('Y-m');
+        if (!is_dir($pdir)) {
+            @mkdir($pdir, 0700, true);
+        }
+        foreach ($files as $n => $pf) {
+            $name = $leadId . '-' . ($n + 1) . '.' . $pf['ext'];
+            $dest = $pdir . '/' . $name;
+            if (is_file($dest)) {
+                $name = $leadId . '-' . bin2hex(random_bytes(2)) . '-' . ($n + 1) . '.' . $pf['ext'];
+                $dest = $pdir . '/' . $name;
+            }
+            if (@move_uploaded_file($pf['tmp'], $dest)) {
+                @chmod($dest, 0600);
+                $saved[] = array('path' => $dest, 'name' => $name, 'type' => $pf['type'], 'size' => $pf['size']);
+            } else {
+                $notes[] = 'photo non enregistrée sur le serveur';
+            }
+        }
+    }
+    return array($saved, $notes);
+}
+
+/** Pièces jointes (18 Mo au plus, limite des messageries). */
+function cb_attachments(array $saved)
+{
+    $atts = array();
+    $bytes = 0;
+    foreach ($saved as $ps) {
+        if ($bytes + $ps['size'] > 18 * 1024 * 1024) {
+            continue;
+        }
+        $data = @file_get_contents($ps['path']);
+        if ($data !== false) {
+            $atts[] = array('name' => $ps['name'], 'type' => $ps['type'], 'data' => $data);
+            $bytes += strlen($data);
+        }
+    }
+    return $atts;
 }
 
 /** JSON lu / écrit sous verrou dans le dossier privé. $fn reçoit et renvoie le tableau. */
@@ -343,7 +484,7 @@ function cb_housekeeping()
     if (mt_rand(1, 50) !== 1) {
         return;
     }
-    foreach (array('rl', 'tokens') as $sub) {
+    foreach (array('rl', 'tokens', 'complements') as $sub) {
         $files = glob(cb_private_dir() . '/' . $sub . '/*.json');
         foreach ((is_array($files) ? $files : array()) as $f) {
             if (is_file($f) && filemtime($f) < time() - 172800) {
@@ -466,18 +607,23 @@ function cb_mail($to, $subject, $text, $html, array $atts, $fromName, $replyTo)
    Listes blanches (mêmes valeurs que site/form.py)
    ========================================================================= */
 
-$SERVICE_LABELS = array(
+// Tuiles du formulaire (services[], plusieurs choix possibles depuis le 16/12/2026).
+$TILE_LABELS = array(
     'toiture' => 'Toiture',
-    'toiture-hydrofuge' => 'Traitement hydrofuge',
-    'toiture-gouttieres' => 'Gouttières',
     'facade' => 'Façade',
     'terrasse' => 'Terrasse / allée',
-    'professionnel' => 'Professionnel',
+    'gouttieres' => 'Gouttières',
+    'autre' => 'Autre besoin',
 );
-// Valeur envoyée à Make : les 4 valeurs historiques (filtres Make / Odoo inchangés).
-$SERVICE_MAKE = array(
-    'toiture' => 'toiture', 'toiture-hydrofuge' => 'toiture', 'toiture-gouttieres' => 'toiture',
-    'facade' => 'facade', 'terrasse' => 'terrasse', 'professionnel' => 'professionnel',
+// Ancien champ « service » (une seule valeur) : pages restées en cache chez le visiteur.
+// valeur -> array(tuile, option, professionnel)
+$LEGACY_SERVICE = array(
+    'toiture' => array('toiture', '', false),
+    'toiture-hydrofuge' => array('toiture', 'hydrofuge', false),
+    'toiture-gouttieres' => array('gouttieres', '', false),
+    'facade' => array('facade', '', false),
+    'terrasse' => array('terrasse', '', false),
+    'professionnel' => array('', '', true),
 );
 $PILLS = array(
     'couverture' => array('Couverture', array('tuile-terre-cuite' => 'tuile terre cuite', 'tuile-beton' => 'tuile béton',
@@ -497,7 +643,7 @@ $PILLS = array(
 $SURFACES = array('Moins de 80 m²', '80 à 120 m²', '120 à 180 m²', 'Plus de 180 m²', 'Je ne sais pas',
     'Moins de 30 m²', '30 à 60 m²', '60 à 100 m²', 'Plus de 100 m²');
 $DELAIS = array('des-que-possible' => 'Dès que possible', '1-3-mois' => 'Dans 1 à 3 mois',
-    '3-6-mois' => 'Dans 3 à 6 mois', 'autre' => 'Autre / se renseigne');
+    '3-6-mois' => 'Dans 3 à 6 mois', 'autre' => 'Plus tard / se renseigne');
 $TRACKING = array('utm_source', 'utm_medium', 'utm_campaign', 'utm_term', 'utm_content', 'gclid', 'fbclid',
     'first_utm_source', 'first_landing_page', 'landing_page', 'referrer', 'page_url', 'cta_source');
 $DISPOSABLE_DEFAULT = array('prodmail.online', 'probox.my.id', 'yopmail.com', 'yopmail.fr', 'mailinator.com',
@@ -520,6 +666,57 @@ if ($method === 'GET' && isset($_GET['jeton'])) {
     exit;
 }
 
+// Comptage des écrans du formulaire vus (devis.js) : ni cookie, ni IP, ni identifiant.
+// stats/AAAA-MM.json = { "AAAA-MM-JJ": { "1": n, "2": n, …, "5": n (envoi tenté) } }.
+if ($method === 'GET' && isset($_GET['etape'])) {
+    header('Cache-Control: no-store');
+    header('X-Robots-Tag: noindex, nofollow');
+    $etape = (string) $_GET['etape'];
+    if (preg_match('/^[1-5]$/', $etape)) {
+        $day = date('Y-m-d');
+        cb_json_update('stats/' . date('Y-m') . '.json', function ($d) use ($day, $etape) {
+            if (!isset($d[$day]) || !is_array($d[$day])) {
+                $d[$day] = array();
+            }
+            $n = isset($d[$day][$etape]) ? (int) $d[$day][$etape] : 0;
+            if ($n >= 5000) {
+                return $d; // plafond : un robot ne peut pas gonfler les compteurs sans fin
+            }
+            $d[$day][$etape] = $n + 1;
+            return $d;
+        });
+    }
+    http_response_code(204);
+    exit;
+}
+
+// Lecture des compteurs : ?stats=1&cle=<sha256(secret|stats), 16 premiers caractères>.
+if ($method === 'GET' && isset($_GET['stats'])) {
+    header('Cache-Control: no-store');
+    header('X-Robots-Tag: noindex, nofollow');
+    header('Content-Type: application/json; charset=utf-8');
+    $cfgS = cb_config();
+    $cle = isset($_GET['cle']) ? (string) $_GET['cle'] : '';
+    if (!hash_equals(substr(hash('sha256', $cfgS['secret'] . '|stats'), 0, 16), $cle)) {
+        http_response_code(403);
+        echo '{}';
+        exit;
+    }
+    $out = array();
+    foreach (array(date('Y-m', strtotime('first day of last month')), date('Y-m')) as $mo) {
+        $f = cb_private_dir() . '/stats/' . $mo . '.json';
+        if (is_file($f)) {
+            $j = json_decode((string) @file_get_contents($f), true);
+            if (is_array($j)) {
+                $out = array_merge($out, $j);
+            }
+        }
+    }
+    ksort($out);
+    echo json_encode($out);
+    exit;
+}
+
 if ($method !== 'POST') {
     header('Allow: POST');
     header('X-Robots-Tag: noindex, nofollow');
@@ -532,7 +729,7 @@ if ($method !== 'POST') {
 $contentLength = isset($_SERVER['CONTENT_LENGTH']) ? (int) $_SERVER['CONTENT_LENGTH'] : 0;
 if (empty($_POST) && empty($_FILES) && $contentLength > 0 && $contentLength > cb_ini_bytes(ini_get('post_max_size'))) {
     cb_page(413, 'Vos photos sont trop lourdes',
-        'Votre demande n\'a pas pu être envoyée : les photos dépassent la taille autorisée. Renvoyez-la avec moins de photos (ou sans photo) ou appelez-nous au ' . CB_PHONE_DISPLAY . '.',
+        'Les photos dépassent la taille autorisée. Revenez en arrière pour en envoyer moins, ou appelez-nous au ' . CB_PHONE_DISPLAY . '.',
         array());
 }
 
@@ -541,26 +738,151 @@ $isTest = (isset($_GET['test']) && in_array($_GET['test'], array('1', 'make'), t
 $testMake = isset($_GET['test']) && $_GET['test'] === 'make';
 
 /* =========================================================================
+   Complément après envoi (merci.html, assets/js/complement.js) : photos et
+   précision rattachées à une demande déjà enregistrée (champ ref = lead_id).
+   Email au gérant + complements.csv. Make n'est pas rappelé.
+   ========================================================================= */
+
+if (cb_post('complement') === '1') {
+    $ref = trim(cb_post('ref'));
+    $back = '/merci.html?ref=' . rawurlencode($ref);
+    if (trim(cb_post('website')) !== '' || !preg_match('/^\d{6}-\d{6}-[0-9a-f]{6}$/', $ref)) {
+        header('Location: /merci.html', true, 303);
+        exit;
+    }
+    // Jeton : signature et âge contrôlés s'il est présent (JS) ; absent = accepté mais signalé.
+    $ct = trim(cb_post('_t'));
+    $ch = trim(cb_post('_h'));
+    $cNote = '';
+    if ($ct === '' && $ch === '') {
+        $cNote = 'sans jeton (JavaScript absent)';
+    } elseif (!preg_match('/^\d{1,12}$/', $ct) || !hash_equals(cb_sig($ct), $ch)
+        || time() - (int) $ct > (int) $CFG['max_seconds'] || time() - (int) $ct < 2) {
+        header('Location: ' . $back . '&complement=ok', true, 303);
+        exit;
+    }
+    // La demande doit exister (leads.csv) et dater de moins de 3 jours.
+    $lead = null;
+    $lfh = @fopen(cb_private_dir() . '/leads.csv', 'r');
+    if ($lfh) {
+        $hdr = fgetcsv($lfh, 0, ';');
+        while (($row = fgetcsv($lfh, 0, ';')) !== false) {
+            if (isset($row[1]) && $row[1] === $ref && is_array($hdr) && count($hdr) <= count($row)) {
+                $lead = array_combine($hdr, array_slice($row, 0, count($hdr)));
+            }
+        }
+        fclose($lfh);
+    }
+    if ($lead === null || strtotime((string) $lead['date']) < time() - 3 * 86400) {
+        header('Location: ' . $back . '&complement=ok', true, 303);
+        exit;
+    }
+    // 3 compléments au plus par demande (seuls les envois non vides comptent).
+    $cFile = cb_private_dir() . '/complements/' . $ref . '.json';
+    $cPrev = is_file($cFile) ? json_decode((string) @file_get_contents($cFile), true) : array();
+    $nC = (is_array($cPrev) && isset($cPrev['n']) ? (int) $cPrev['n'] : 0) + 1;
+    if ($nC > 3) {
+        header('Location: ' . $back . '&complement=ok', true, 303);
+        exit;
+    }
+    $cMsg = cb_clean(cb_post('message'), 1500, true);
+    list($cSaved, $cNotes) = cb_take_photos($ref . '-c' . $nC);
+    if (!$cSaved && $cMsg === '') {
+        header('Location: ' . $back . ($cNotes ? '&complement=erreur' : ''), true, 303);
+        exit;
+    }
+    cb_json_update('complements/' . $ref . '.json', function ($d) {
+        $d['n'] = (isset($d['n']) ? (int) $d['n'] : 0) + 1;
+        return $d;
+    });
+    cb_append_csv('complements.csv', array('date', 'lead_id', 'nb_photos', 'message', 'notes'),
+        array(date('Y-m-d H:i:s'), $ref, count($cSaved), $cMsg, implode(' ; ', array_merge($cNotes, $cNote !== '' ? array($cNote) : array()))));
+    $who = trim($lead['prenom'] . ' ' . $lead['nom']);
+    $telC = (string) $lead['telephone'];
+    $telCNat = cb_phone_national($telC);
+    $cSubject = 'Complément ' . (count($cSaved) ? '(' . count($cSaved) . ' photo' . (count($cSaved) > 1 ? 's' : '') . ') ' : '')
+        . '- ' . $who . ' - ' . $lead['ville'] . ' - réf. ' . $ref;
+    $cText = 'Complément pour la demande ' . $ref . "\n\n"
+        . 'Client      : ' . $who . ' · ' . $telCNat . "\n"
+        . 'Besoin      : ' . $lead['service_detail'] . ' · ' . $lead['ville'] . ' (' . $lead['code_postal'] . ")\n"
+        . 'Précision   : ' . ($cMsg !== '' ? $cMsg : '-') . "\n"
+        . 'Photos      : ' . count($cSaved) . ($cNotes ? ' · ' . implode(' ; ', $cNotes) : '') . "\n"
+        . ($cNote !== '' ? 'À vérifier  : ' . $cNote . "\n" : '');
+    $cHtml = '<!DOCTYPE html><html lang="fr"><body style="margin:0;padding:16px;background:#f7f8fa">'
+        . '<div style="max-width:640px;margin:0 auto;background:#fff;border:1px solid #e2e6ec;border-radius:14px;padding:20px;'
+        . 'font:15px/1.6 Arial,sans-serif;color:#1c212b">'
+        . '<p style="margin:0 0 12px"><b>Complément pour la demande ' . cb_h($ref) . '</b></p>'
+        . '<p style="margin:0 0 12px">' . cb_h($who) . ' · <a href="tel:' . cb_h($telC) . '">' . cb_h($telCNat) . '</a><br>'
+        . cb_h($lead['service_detail'] . ' · ' . $lead['ville'] . ' (' . $lead['code_postal'] . ')') . '</p>'
+        . '<p style="margin:0 0 12px"><b>Précision :</b> ' . ($cMsg !== '' ? nl2br(cb_h($cMsg)) : '-') . '</p>'
+        . '<p style="margin:0">' . count($cSaved) . ' photo(s) jointe(s)' . ($cNotes ? ' · ' . cb_h(implode(' ; ', $cNotes)) : '')
+        . ($cNote !== '' ? '<br>À vérifier : ' . cb_h($cNote) : '') . '</p>'
+        . '</div></body></html>';
+    $cReply = filter_var((string) $lead['email'], FILTER_VALIDATE_EMAIL) ? (string) $lead['email'] : '';
+    if (!cb_mail((string) $CFG['dest'], ($lead['statut'] === 'test' ? '[TEST] ' : '') . $cSubject, $cText, $cHtml,
+        cb_attachments($cSaved), (string) $CFG['from_name'], $cReply)) {
+        cb_log('make.log', $ref . ' complement_mail=echec');
+    }
+    header('Cache-Control: no-store');
+    header('Location: ' . $back . '&complement=ok', true, 303);
+    exit;
+}
+
+/* =========================================================================
    1. Nettoyage
    ========================================================================= */
 
 $raw = array();
-foreach (array('prenom', 'nom', 'ville', 'societe', 'message') as $k) {
+foreach (array('nom_complet', 'prenom', 'nom', 'ville', 'societe', 'message') as $k) {
     $raw[$k] = cb_post($k);
 }
+// Nom : un seul champ « nom_complet » depuis le 16/12/2026 ; prenom + nom = ancien formulaire.
+$nomComplet = cb_clean($raw['nom_complet'], 100);
+if ($nomComplet !== '') {
+    list($prenomIn, $nomIn) = cb_split_name($nomComplet);
+} else {
+    $prenomIn = cb_clean($raw['prenom'], 60);
+    $nomIn = cb_clean($raw['nom'], 60);
+}
+// Travaux : services[] (plusieurs tuiles) ; sinon ancien champ « service ».
+$tiles = array();
+$option = cb_pick('option', array('hydrofuge'));
+$isPro = cb_post('pro') === 'on';
+if (isset($_POST['services']) && is_array($_POST['services'])) {
+    foreach ($_POST['services'] as $sv) {
+        if (is_string($sv) && isset($TILE_LABELS[$sv]) && !in_array($sv, $tiles, true)) {
+            $tiles[] = $sv;
+        }
+    }
+}
+$legacy = cb_pick('service', array_keys($LEGACY_SERVICE));
+if (!$tiles && $legacy !== '') {
+    list($lt, $lo, $lp) = $LEGACY_SERVICE[$legacy];
+    if ($lt !== '') {
+        $tiles[] = $lt;
+    }
+    if ($lo !== '') {
+        $option = $lo;
+    }
+    $isPro = $isPro || $lp;
+}
+if (!$tiles && $isPro) {
+    $tiles[] = 'autre'; // ancien formulaire « Professionnel » sans tuile
+}
 $F = array(
-    'prenom' => cb_clean($raw['prenom'], 60),
-    'nom' => cb_clean($raw['nom'], 60),
+    'prenom' => mb_substr($prenomIn, 0, 60),
+    'nom' => mb_substr($nomIn, 0, 60),
     'telephone_raw' => cb_clean(cb_post('telephone'), 30),
     'email' => strtolower(cb_clean(cb_post('email'), 100)),
     'code_postal' => cb_clean(cb_post('code_postal'), 10),
     'ville' => cb_clean($raw['ville'], 80),
     'societe' => cb_clean($raw['societe'], 100),
     'message' => cb_clean($raw['message'], 1500, true),
-    'service' => cb_pick('service', array_keys($SERVICE_LABELS)),
+    'tiles' => $tiles,
+    'option' => $option,
+    'pro' => $isPro,
     'surface' => cb_pick('surface', $SURFACES),
     'delai' => cb_pick('delai', array_keys($DELAIS)),
-    'consent' => cb_post('consent') === 'on' ? 'on' : '',
     'form_location' => (string) preg_replace('/[^a-z0-9-]/', '', strtolower(cb_clean(cb_post('form_location'), 60))),
     'website' => cb_post('website'),
 );
@@ -623,7 +945,7 @@ if ($emailDomain !== '') {
     }
 }
 
-$phoneE164 = cb_phone_e164($F['telephone_raw']);
+$phoneE164 = cb_phone_e164($F['telephone_raw'], $F['code_postal']);
 if ($F['telephone_raw'] !== '') {
     $digits = preg_replace('/\D/', '', $F['telephone_raw']);
     foreach (cb_list('blocklist_tel.txt', array()) as $entry) {
@@ -657,39 +979,37 @@ foreach ($raw as $k => $v) {
    ========================================================================= */
 
 $errors = array();
-if ($F['service'] === '') {
-    $errors[] = 'Choisissez le type de travaux pour continuer.';
+if (!$F['tiles']) {
+    $errors[] = 'Choisissez au moins un type de travaux.';
 }
-if (!preg_match('/^\d{5}$/', $F['code_postal'])) {
-    $errors[] = 'Indiquez un code postal à 5 chiffres (ex : 62300).';
+if (!preg_match('/^\d{4,5}$/', $F['code_postal'])) {
+    $errors[] = 'Indiquez le code postal du chantier (ex : 62300).';
 }
 if ($F['ville'] === '') {
-    $errors[] = 'Indiquez votre commune.';
+    $errors[] = 'Indiquez la commune.';
 }
-if (preg_match_all('/\p{L}/u', $F['prenom']) < 2) {
-    $errors[] = 'Indiquez votre prénom.';
-}
-if (preg_match_all('/\p{L}/u', $F['nom']) < 2) {
+if (preg_match_all('/\p{L}/u', $F['prenom'] . $F['nom']) < 2) {
     $errors[] = 'Indiquez votre nom.';
 }
 if ($F['telephone_raw'] === '') {
     $errors[] = 'Indiquez votre numéro pour que nous puissions vous rappeler.';
 } elseif ($phoneE164 === '') {
-    $errors[] = 'Ce numéro ne semble pas valide. Exemple : 06 12 34 56 78.';
+    $errors[] = 'Ce numéro ne semble pas complet. Exemple : 06 12 34 56 78 (Belgique : +32 470 12 34 56).';
 }
+// Email facultatif : il ne bloque JAMAIS une demande. Invalide ou domaine inexistant =
+// pas d'accusé de réception ni d'envoi à Make, et une note dans l'email au gérant.
 $emailOk = false;
+$emailNote = '';
 if ($email !== '') {
     $emailOk = (bool) filter_var($email, FILTER_VALIDATE_EMAIL);
     if ($emailOk && !empty($CFG['check_dns']) && function_exists('checkdnsrr')) {
         $emailOk = checkdnsrr($emailDomain . '.', 'MX') || checkdnsrr($emailDomain . '.', 'A') || checkdnsrr($emailDomain . '.', 'AAAA');
     }
     if (!$emailOk) {
-        $errors[] = 'Cette adresse email ne semble pas valide (vous pouvez aussi laisser ce champ vide).';
+        $emailNote = 'email saisi mais douteux (faute de frappe ?)';
     }
 }
-if ($F['consent'] !== 'on') {
-    $errors[] = 'Cochez la case pour que nous puissions vous recontacter.';
-}
+// Pas de case de consentement : demande de devis = mesures précontractuelles (RGPD art. 6.1.b).
 if ($errors) {
     cb_page(422, 'Il manque quelques informations',
         'Votre demande n\'est pas encore partie. Revenez au formulaire (vos réponses sont conservées) pour corriger :',
@@ -731,54 +1051,9 @@ if ($in10 > (int) $CFG['rate_10min'] || count($rl) > (int) $CFG['rate_24h']) {
    4. Photos
    ========================================================================= */
 
+// Le formulaire ne demande plus de photos (elles arrivent par le complément de
+// merci.html) ; celles d'un ancien formulaire en cache sont encore acceptées.
 $leadId = date('ymd-His') . '-' . bin2hex(random_bytes(3));
-$photoNotes = array();
-$photoFiles = array();
-$MIME_EXT = array('image/jpeg' => 'jpg', 'image/pjpeg' => 'jpg', 'image/png' => 'png', 'image/webp' => 'webp',
-    'image/heic' => 'heic', 'image/heif' => 'heif', 'image/heic-sequence' => 'heic', 'image/heif-sequence' => 'heif');
-if (isset($_FILES['photos']) && is_array($_FILES['photos']['name'])) {
-    $P = $_FILES['photos'];
-    $total = 0;
-    $count = count($P['name']);
-    $finfo = function_exists('finfo_open') ? finfo_open(FILEINFO_MIME_TYPE) : false;
-    for ($i = 0; $i < $count; $i++) {
-        $err = (int) $P['error'][$i];
-        if ($err === UPLOAD_ERR_NO_FILE) {
-            continue;
-        }
-        if (count($photoFiles) >= 3) {
-            $photoNotes[] = 'photo ignorée (3 photos maximum)';
-            continue;
-        }
-        if ($err === UPLOAD_ERR_INI_SIZE || $err === UPLOAD_ERR_FORM_SIZE || (int) $P['size'][$i] > 8 * 1024 * 1024) {
-            $photoNotes[] = 'photo trop lourde ignorée (8 Mo max)';
-            continue;
-        }
-        if ($err !== UPLOAD_ERR_OK || !is_uploaded_file($P['tmp_name'][$i])) {
-            $photoNotes[] = 'photo non reçue (erreur ' . $err . ')';
-            continue;
-        }
-        if ($total + (int) $P['size'][$i] > 20 * 1024 * 1024) {
-            $photoNotes[] = 'photo ignorée (20 Mo au total)';
-            continue;
-        }
-        $mime = $finfo ? (string) finfo_file($finfo, $P['tmp_name'][$i]) : '';
-        $origExt = strtolower((string) pathinfo((string) $P['name'][$i], PATHINFO_EXTENSION));
-        if (!isset($MIME_EXT[$mime]) && in_array($origExt, array('heic', 'heif'), true)
-            && in_array($mime, array('application/octet-stream', ''), true)) {
-            $mime = 'image/' . $origExt; // anciennes versions de libmagic : HEIC non reconnu
-        }
-        if (!isset($MIME_EXT[$mime])) {
-            $photoNotes[] = 'fichier refusé (format ' . ($mime !== '' ? $mime : 'inconnu') . ')';
-            continue;
-        }
-        $total += (int) $P['size'][$i];
-        $photoFiles[] = array('tmp' => $P['tmp_name'][$i], 'type' => $mime, 'ext' => $MIME_EXT[$mime], 'size' => (int) $P['size'][$i]);
-    }
-    if ($finfo) {
-        finfo_close($finfo);
-    }
-}
 
 /* =========================================================================
    5. Statut, origine, synthèse
@@ -819,24 +1094,7 @@ if ($tokenKey !== '') {
     });
 }
 
-// Photos : déplacées dans le dossier privé (jamais dans le docroot), nom aléatoire.
-$photoSaved = array();
-if ($photoFiles) {
-    $pdir = cb_private_dir() . '/photos/' . date('Y-m');
-    if (!is_dir($pdir)) {
-        @mkdir($pdir, 0700, true);
-    }
-    foreach ($photoFiles as $n => $pf) {
-        $name = $leadId . '-' . ($n + 1) . '.' . $pf['ext'];
-        $dest = $pdir . '/' . $name;
-        if (@move_uploaded_file($pf['tmp'], $dest)) {
-            @chmod($dest, 0600);
-            $photoSaved[] = array('path' => $dest, 'name' => $name, 'type' => $pf['type'], 'size' => $pf['size']);
-        } else {
-            $photoNotes[] = 'photo non enregistrée sur le serveur';
-        }
-    }
-}
+list($photoSaved, $photoNotes) = cb_take_photos($leadId);
 $nbPhotos = count($photoSaved);
 
 // Origine (même logique que le site Rénovation de vos rêves).
@@ -871,15 +1129,31 @@ if ($A['gclid'] !== '' || $A['gbraid'] !== '' || $A['wbraid'] !== '' || ($us ===
     $origineDetail = 'accès direct';
 }
 
-$serviceLabel = $SERVICE_LABELS[$F['service']];
+// Libellé lisible (« Toiture + Gouttières »), valeur courte pour leads.csv
+// (« toiture,gouttieres ») et valeur Make : liste des tuiles séparées par des
+// virgules (l'agent SMS et les filtres « contient » de Make la lisent),
+// « professionnel » seul si la case pro est cochée (route Pro de Make, pas de SMS).
+$labels = array();
+foreach ($F['tiles'] as $tl) {
+    $labels[] = $TILE_LABELS[$tl];
+}
+$serviceLabel = implode(' + ', $labels) . ($F['pro'] ? ' (professionnel)' : '');
+$serviceDetail = implode(',', $F['tiles']);
+$serviceMake = $F['pro'] ? 'professionnel' : $serviceDetail;
 $precisions = array();
+if ($F['option'] === 'hydrofuge') {
+    $precisions[] = 'Venu de la page traitement hydrofuge';
+}
 foreach ($PILLS as $k => $def) {
     if ($F[$k] !== '') {
         $precisions[] = $def[0] . ' : ' . $def[1][$F[$k]];
     }
 }
-if ($F['service'] === 'professionnel' && $F['societe'] !== '') {
-    array_unshift($precisions, 'Société : ' . $F['societe']);
+if ($F['pro']) {
+    array_unshift($precisions, 'Professionnel' . ($F['societe'] !== '' ? ' : ' . $F['societe'] : ''));
+}
+if ($emailNote !== '') {
+    $precisions[] = 'Email ' . $email . ' : ' . $emailNote;
 }
 $synthParts = $precisions;
 if ($nbPhotos > 0) {
@@ -903,8 +1177,8 @@ cb_append_csv('leads.csv',
     array_merge(array('date', 'lead_id', 'statut', 'motif', 'service', 'service_detail', 'precisions', 'surface', 'delai',
         'code_postal', 'ville', 'prenom', 'nom', 'telephone', 'email', 'societe', 'message', 'nb_photos', 'origine',
         'origine_detail', 'form_location'), $TRACKING, array('ip_hash')),
-    array_merge(array(date('Y-m-d H:i:s'), $leadId, $status, implode(' ; ', $suspect), $SERVICE_MAKE[$F['service']],
-        $F['service'], implode(' · ', $precisions), $F['surface'], $F['delai'], $F['code_postal'], $F['ville'],
+    array_merge(array(date('Y-m-d H:i:s'), $leadId, $status, implode(' ; ', $suspect), $serviceMake,
+        $serviceDetail, implode(' · ', $precisions), $F['surface'], $F['delai'], $F['code_postal'], $F['ville'],
         $F['prenom'], $F['nom'], $phoneE164, $email, $F['societe'], $F['message'], $nbPhotos, $origine, $origineDetail,
         $F['form_location']), $trackValues, array(cb_ip_hash())));
 
@@ -924,6 +1198,7 @@ $subject = $prefix . 'Nouvelle demande de devis - ' . $serviceLabel . ' - ' . $F
     . $F['prenom'] . ' ' . $F['nom'];
 
 $mapsUrl = 'https://www.google.com/maps/search/?api=1&query=' . rawurlencode($F['ville'] . ' ' . $F['code_postal'] . ' France');
+$statsUrl = CB_SITE . '/contact.php?stats=1&cle=' . substr(hash('sha256', $CFG['secret'] . '|stats'), 0, 16);
 $rows = array(
     array('Besoin', cb_h($serviceLabel)),
     array('Précisions', $precisions ? cb_h(implode(' · ', $precisions)) : '-'),
@@ -958,7 +1233,9 @@ $html = '<!DOCTYPE html><html lang="fr"><body style="margin:0;padding:16px;backg
     . '<p style="margin:0 0 16px"><a href="tel:' . cb_h($phoneE164) . '" style="display:block;text-align:center;background:#3f7a1c;color:#fff;'
     . 'text-decoration:none;font:700 18px Arial,sans-serif;padding:16px;border-radius:999px">Appeler ' . cb_h($civ) . ' : ' . cb_h($phoneNat) . '</a></p>'
     . '<table style="width:100%;border-collapse:collapse">' . $table . '</table>'
-    . '<p style="font:12px Arial,sans-serif;color:#6b7280;margin:16px 0 0">Envoyé par le formulaire de www.cleanibat.fr · statut ' . cb_h($status) . '</p>'
+    . '<p style="font:12px Arial,sans-serif;color:#6b7280;margin:16px 0 0">Envoyé par le formulaire de www.cleanibat.fr · statut ' . cb_h($status)
+    . '<br>Photos : le client peut en ajouter depuis la page merci (email « Complément » à part).'
+    . '<br><a href="' . cb_h($statsUrl) . '" style="color:#6b7280">Écrans du formulaire vus par jour</a></p>'
     . '</div></body></html>';
 $text = 'Appeler ' . $civ . ' : ' . $phoneNat . "\n\n"
     . ($suspect ? 'À VÉRIFIER : ' . implode(' ; ', $suspect) . "\n(non envoyé à Make : à saisir dans Odoo si la demande est réelle)\n\n" : '')
@@ -975,21 +1252,11 @@ $text = 'Appeler ' . $civ . ' : ' . $phoneNat . "\n\n"
     . 'Campagne    : ' . ($A['utm_campaign'] !== '' ? $A['utm_campaign'] : '-') . "\n"
     . 'Arrivée     : ' . ($A['landing_page'] !== '' ? $A['landing_page'] : '-') . "\n"
     . 'Formulaire  : ' . $F['form_location'] . ' · CTA : ' . ($A['cta_source'] !== '' ? $A['cta_source'] : '-') . "\n"
-    . 'Référence   : ' . $leadId . "\n";
+    . 'Référence   : ' . $leadId . "\n"
+    . 'Écrans vus  : ' . $statsUrl . "\n";
 
 // Pièces jointes : 18 Mo au plus (limite des messageries), le reste reste sur le serveur.
-$atts = array();
-$attBytes = 0;
-foreach ($photoSaved as $ps) {
-    if ($attBytes + $ps['size'] > 18 * 1024 * 1024) {
-        continue;
-    }
-    $data = @file_get_contents($ps['path']);
-    if ($data !== false) {
-        $atts[] = array('name' => $ps['name'], 'type' => $ps['type'], 'data' => $data);
-        $attBytes += strlen($data);
-    }
-}
+$atts = cb_attachments($photoSaved);
 $mailOk = cb_mail((string) $CFG['dest'], $subject, $text, $html, $atts, (string) $CFG['from_name'], $emailOk ? $email : '');
 if (!$mailOk) {
     cb_log('make.log', $leadId . ' mail_gerant=echec');
@@ -1053,7 +1320,7 @@ if ($status === 'ok' || ($status === 'test' && $testMake)) {
         'prenom' => $F['prenom'],
         'email' => $emailOk ? $email : '',
         'telephone' => $phoneForMake,
-        'service' => $SERVICE_MAKE[$F['service']],
+        'service' => $serviceMake,
         'delai' => $F['delai'],
         'ville' => $F['ville'],
         'surface' => $F['surface'],
@@ -1063,7 +1330,7 @@ if ($status === 'ok' || ($status === 'test' && $testMake)) {
     foreach ($TRACKING as $k) {
         $payload[$k] = $A[$k];
     }
-    $payload['service_detail'] = $F['service'];
+    $payload['service_detail'] = $serviceDetail;
     $payload['code_postal'] = $F['code_postal'];
     $payload['photos_count'] = (string) $nbPhotos;
     $payload['lead_id'] = $leadId;

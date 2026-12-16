@@ -22,7 +22,7 @@
 <link rel="icon" type="image/png" sizes="32x32" href="assets/img/favicon/favicon-32x32.png">
 <link rel="icon" type="image/png" sizes="16x16" href="assets/img/favicon/favicon-16x16.png">
 <link rel="apple-touch-icon" href="assets/img/favicon/apple-touch-icon.png">
-<link rel="stylesheet" href="assets/css/style.css?v=a0ceddf1">
+<link rel="stylesheet" href="assets/css/style.css?v=c0b16007">
 <link rel="preload" href="assets/fonts/poppins-latin-700.woff2" as="font" type="font/woff2" crossorigin>
 <!-- Consent Mode v2 : refus par défaut, AVANT Google Tag Manager -->
 <script>
@@ -78,7 +78,7 @@ height="0" width="0" style="display:none;visibility:hidden"></iframe></noscript>
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M22 16.92v3a2 2 0 0 1-2.18 2 19.79 19.79 0 0 1-8.63-3.07 19.5 19.5 0 0 1-6-6 19.79 19.79 0 0 1-3.07-8.67A2 2 0 0 1 4.11 2h3a2 2 0 0 1 2 1.72 12.84 12.84 0 0 0 .7 2.81 2 2 0 0 1-.45 2.11L8.09 9.91a16 16 0 0 0 6 6l1.27-1.27a2 2 0 0 1 2.11-.45 12.84 12.84 0 0 0 2.81.7A2 2 0 0 1 22 16.92z"></path></svg>
         07 80 90 02 59
       </a>
-      <a href="contact.html" class="btn btn-accent" data-cta="header-devis">Devis gratuit</a>
+
       <a href="tel:+33780900259" class="header-call" aria-label="Appeler Cleanibat" data-cta="header-call-mobile"><svg aria-hidden="true" focusable="false" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M22 16.92v3a2 2 0 0 1-2.18 2 19.79 19.79 0 0 1-8.63-3.07 19.5 19.5 0 0 1-6-6 19.79 19.79 0 0 1-3.07-8.67A2 2 0 0 1 4.11 2h3a2 2 0 0 1 2 1.72 12.84 12.84 0 0 0 .7 2.81 2 2 0 0 1-.45 2.11L8.09 9.91a16 16 0 0 0 6 6l1.27-1.27a2 2 0 0 1 2.11-.45 12.84 12.84 0 0 0 2.81.7A2 2 0 0 1 22 16.92z"></path></svg></a>
       <button class="nav-toggle" id="navToggle" aria-label="Ouvrir le menu" aria-expanded="false"><span></span></button>
     </div>
@@ -102,10 +102,37 @@ height="0" width="0" style="display:none;visibility:hidden"></iframe></noscript>
                 if (h) h.textContent = "Merci " + prenom + ", votre demande est bien reçue";
               }
               sessionStorage.removeItem("cb_devis_v1");
+              sessionStorage.removeItem("cb_devis_v2");
             } catch (e) {}
           })();
         </script>
-        <p class="lead merci-lead">Voici la suite.</p>
+        <p class="lead merci-lead">Nous vous rappelons sous 24h depuis le 07 80 90 02 59 : pensez à décrocher.</p>
+
+        <!-- Complément facultatif : photos et précision (assets/js/complement.js -> contact.php) -->
+        <form id="complementForm" class="form-card merci-plus" method="post" action="/contact.php" enctype="multipart/form-data" hidden>
+          <p class="merci-plus-title">Gagnez du temps : ajoutez 1 à 3 photos</p>
+          <p class="merci-plus-sub">Prises du jardin ou de la rue, elles nous aident à préparer votre devis. Facultatif.</p>
+          <input type="hidden" name="complement" value="1">
+          <input type="hidden" name="ref" value="">
+          <input type="hidden" name="_t" value="">
+          <input type="hidden" name="_h" value="">
+          <div class="hp" aria-hidden="true">
+            <label for="cp-website">Ne pas remplir ce champ</label>
+            <input type="text" id="cp-website" name="website" tabindex="-1" autocomplete="off">
+          </div>
+          <div class="field devis-photos">
+            <input type="file" id="cp-photos" name="photos[]" accept="image/*" multiple class="sr-only" aria-describedby="cp-photos-err">
+            <label for="cp-photos" class="btn btn-outline merci-photo-btn">Ajouter des photos</label>
+            <ul class="devis-thumbs" id="cpThumbs" hidden></ul>
+            <p class="field-error" id="cp-photos-err" role="alert"></p>
+          </div>
+          <div class="field">
+            <label for="cp-message">Une précision ? <span class="field-opt">(facultatif)</span></label>
+            <textarea id="cp-message" name="message" maxlength="1500" rows="3" placeholder="Ex : accès par le jardin, présence de mousse sur l'auvent…"></textarea>
+          </div>
+          <button type="submit" class="btn btn-accent btn-lg btn-block" data-cta="merci-complement">Envoyer</button>
+        </form>
+        <p class="merci-plus-ok" id="complementOk" hidden>C'est bien reçu, merci ! Nous en tiendrons compte pour votre devis.</p>
 
         <div class="steps merci-steps">
           <div class="step">
@@ -114,7 +141,7 @@ height="0" width="0" style="display:none;visibility:hidden"></iframe></noscript>
           </div>
           <div class="step">
             <div class="step-num">02</div>
-            <p>Nous vous rappelons sous 24h depuis le 07 80 90 02 59 : pensez à décrocher.</p>
+            <p>Nous vous rappelons sous 24h depuis le 07 80 90 02 59.</p>
           </div>
           <div class="step">
             <div class="step-num">03</div>
@@ -123,11 +150,10 @@ height="0" width="0" style="display:none;visibility:hidden"></iframe></noscript>
         </div>
 
         <div class="merci-actions">
-          <a href="/cleanibat.vcf" class="btn btn-accent btn-lg" data-cta="merci-vcard" download>Enregistrer notre numéro</a>
-          <a href="tel:+33780900259" class="btn btn-outline btn-lg" data-cta="merci-call">Vous préférez appeler maintenant ? 07 80 90 02 59</a>
+          <a href="/cleanibat.vcf" class="btn btn-outline btn-lg" data-cta="merci-vcard" download>Enregistrer notre numéro</a>
+          <a href="tel:+33780900259" class="btn btn-outline btn-lg" data-cta="merci-call">Vous préférez appeler ? 07 80 90 02 59</a>
         </div>
 
-        <p class="merci-note">Vous n'avez pas joint de photo ? Envoyez-les à <a href="mailto:aymeric@cleanibat.fr">aymeric@cleanibat.fr</a> en indiquant votre nom.</p>
         <p class="merci-note"><a href="realisations.html" class="merci-link">Voir nos réalisations</a></p>
       </div>
     </div>
@@ -153,6 +179,7 @@ height="0" width="0" style="display:none;visibility:hidden"></iframe></noscript>
           <li><a href="traitement-hydrofuge-toiture.html">Traitement hydrofuge</a></li>
           <li><a href="nettoyage-facade.html">Nettoyage de façade</a></li>
           <li><a href="nettoyage-terrasse.html">Nettoyage de terrasse</a></li>
+          <li><a href="nettoyage-gouttieres.html">Nettoyage de gouttières</a></li>
           <li><a href="professionnels.html">Professionnels</a></li>
         </ul>
       </div>
@@ -176,7 +203,7 @@ height="0" width="0" style="display:none;visibility:hidden"></iframe></noscript>
       </div>
     </div>
     <div class="footer-zone">
-      <p class="footer-zone-text">Cleanibat, entreprise basée à Lille, intervient dans le <a href="nettoyage-toiture-nord.html">Nord (59)</a> et le <a href="nettoyage-toiture-pas-de-calais.html">Pas-de-Calais (62)</a> : <a href="nettoyage-toiture-metropole-lilloise.html">Métropole lilloise</a>, <a href="nettoyage-toiture-bassin-minier.html">Bassin minier</a>, <a href="nettoyage-toiture-valenciennois-cambresis.html">Valenciennois et Cambrésis</a>, <a href="nettoyage-toiture-cote-d-opale.html">Côte d'Opale</a>, <a href="nettoyage-toiture-flandre-interieure.html">Flandre intérieure</a>, <a href="nettoyage-toiture-sambre-avesnois.html">Sambre-Avesnois</a>. <a href="zones-intervention.html">Toutes nos zones d'intervention</a></p>
+      <p class="footer-zone-text">Cleanibat, entreprise basée à Lille, intervient dans le <a href="nettoyage-toiture-nord.html">Nord (59)</a> et le <a href="nettoyage-toiture-pas-de-calais.html">Pas-de-Calais (62)</a> : <a href="nettoyage-toiture-metropole-lilloise.html">Métropole lilloise</a>, <a href="nettoyage-toiture-bassin-minier.html">Bassin minier</a>, <a href="nettoyage-toiture-valenciennois-cambresis.html">Valenciennois et Cambrésis</a>, <a href="nettoyage-toiture-cote-d-opale.html">Côte d'Opale</a>, <a href="nettoyage-toiture-flandre-interieure.html">Flandre intérieure</a>, <a href="nettoyage-toiture-sambre-avesnois.html">Sambre-Avesnois</a>. Nettoyage de toiture à <a href="nettoyage-toiture-lille.html">Lille</a>, <a href="nettoyage-toiture-valenciennes.html">Valenciennes</a> et <a href="nettoyage-toiture-arras.html">Arras</a>. <a href="zones-intervention.html">Toutes nos zones d'intervention</a></p>
       <address class="footer-zone-text footer-nap" style="font-style:normal">Cleanibat · 34 place du Général de Gaulle, Bureau 3, 59800 Lille · <a href="tel:+33780900259">07 80 90 02 59</a> · <span style="white-space:nowrap">SIRET 939 598 272 00010</span></address>
     </div>
 
@@ -203,7 +230,8 @@ height="0" width="0" style="display:none;visibility:hidden"></iframe></noscript>
 </div>
 <script src="assets/js/consent.js?v=dec67772" defer></script>
 <script src="assets/js/tracking.js?v=96d43612" defer></script>
-<script src="assets/js/main.js?v=26bfbf56" defer></script>
+<script src="assets/js/main.js?v=683ea2e5" defer></script>
 <script src="assets/js/lead.js?v=43d67b39" defer data-optional></script>
+<script src="assets/js/complement.js?v=aa1142db" defer></script>
 </body>
 </html>

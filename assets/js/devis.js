@@ -1,22 +1,24 @@
 /* ==========================================================================
-   Cleanibat - assistant de devis en 4 étapes (lot L1)
+   Cleanibat - assistant de devis en 4 écrans courts (refonte du 16/12/2026)
    --------------------------------------------------------------------------
    Amélioration progressive du formulaire #devisForm (site/form.py) :
-   sans JS, toutes les étapes s'affichent et le formulaire s'envoie en POST
+   sans JS, tous les écrans s'affichent et le formulaire s'envoie en POST
    classique vers /contact.php. Ce script :
-   - affiche une étape à la fois (classe .is-wizard), avec Retour / Continuer ;
-   - valide chaque étape (mêmes messages que contact.php), annonce les erreurs
-     (role=alert) et place le focus sur le premier champ en erreur ;
+   - affiche un écran à la fois (classe .is-wizard), avec Retour / Continuer ;
+   - écran 1 : plusieurs tuiles possibles (services[]) ;
+   - écran 2 (taille) : une seule échelle (toiture/façade ou terrasse), un
+     clic passe à la suite ; écran sauté si seulement gouttières / autre ;
+   - valide chaque écran (mêmes règles que contact.php), annonce les erreurs ;
    - propose la commune à partir du code postal (geo.api.gouv.fr) ;
-   - réduit les photos (1600 px, JPEG 0,72) avant l'envoi ;
    - récupère le jeton anti-robot (/contact.php?jeton=1) ;
-   - sauvegarde le brouillon dans sessionStorage 'cb_devis_v1' ;
+   - compte les écrans vus, sans cookie (/contact.php?etape=N) ;
+   - sauvegarde le brouillon dans sessionStorage 'cb_devis_v2' ;
    - pose sessionStorage 'cb_lead' juste avant l'envoi (CONTRAT avec
-     assets/js/lead.js, lot L6, qui le lit sur merci.html) ;
+     assets/js/lead.js, qui le lit sur merci.html) ;
    - pousse form_start, form_step, form_error, form_submit_attempt dans le
      dataLayer (diagnostic, PAS des conversions).
    L'envoi reste NATIF (pas de fetch) : contact.php répond par une
-   redirection 303 vers /merci.html.
+   redirection 303 vers /merci.html?ref=<lead_id>.
    ========================================================================== */
 (function () {
   "use strict";
@@ -25,31 +27,33 @@
   if (!form || !form.classList || !form.classList.contains("devis")) return;
 
   var FORM_ID = "devisForm";
-  var STORE_KEY = "cb_devis_v1";
+  var STORE_KEY = "cb_devis_v2";
   var LEAD_KEY = "cb_lead";
   var TOKEN_URL = "/contact.php?jeton=1";
+  var STAT_URL = "/contact.php?etape=";
   var GEO_URL = "https://geo.api.gouv.fr/communes?fields=nom,codeDepartement&format=json&codePostal=";
-  var MAX_PHOTOS = 3;
-  var MAX_PHOTO_BYTES = 8 * 1024 * 1024;
-  var PHOTO_MAX_SIDE = 1600;
   var TOKEN_MIN_AGE = 4500; // ms : contact.php refuse un jeton de moins de 4 s
   var TOKEN_MAX_AGE = 3600 * 1000; // ms : au-delà, on en redemande un (validité serveur : 2 h)
-  var STEP_NAMES = ["besoin", "precisions", "adresse", "coordonnees"];
-  var SERVICES = ["toiture", "toiture-hydrofuge", "toiture-gouttieres", "facade", "terrasse", "professionnel"];
-  var ALIASES = { hydrofuge: "toiture-hydrofuge", gouttieres: "toiture-gouttieres", "gouttières": "toiture-gouttieres",
-    "façade": "facade", pro: "professionnel", professionnels: "professionnel", allee: "terrasse" };
+  var STEP_NAMES = ["travaux", "taille", "chantier", "coordonnees"];
+  var TILES = ["toiture", "facade", "terrasse", "gouttieres", "autre"];
+  var SIZED = ["toiture", "facade", "terrasse"];
+  // ?besoin=… (liens internes et pubs) -> tuile, ou « pro »
+  var ALIASES = { hydrofuge: "toiture", "toiture-hydrofuge": "toiture", gouttieres: "gouttieres",
+    "gouttières": "gouttieres", "toiture-gouttieres": "gouttieres", "façade": "facade", allee: "terrasse",
+    pro: "pro", professionnel: "pro", professionnels: "pro" };
+  var LEGENDS = {
+    toiture: "Quelle est la taille de votre toiture ?",
+    facade: "Quelle est la taille de votre façade ?",
+    terrasse: "Quelle est la taille de votre terrasse ?"
+  };
   var MSG = {
-    service: "Choisissez le type de travaux pour continuer.",
-    code_postal: "Indiquez un code postal à 5 chiffres (ex : 62300).",
-    ville: "Indiquez votre commune.",
-    prenom: "Indiquez votre prénom.",
-    nom: "Indiquez votre nom.",
+    service: "Choisissez au moins un type de travaux.",
+    code_postal: "Indiquez le code postal du chantier (ex : 62300).",
+    ville: "Indiquez la commune.",
+    nom_complet: "Indiquez votre nom.",
     telephone_vide: "Indiquez votre numéro pour que nous puissions vous rappeler.",
-    telephone: "Ce numéro ne semble pas valide. Exemple : 06 12 34 56 78.",
-    email: "Cette adresse email ne semble pas valide (vous pouvez aussi laisser ce champ vide).",
-    photos_max: "3 photos maximum.",
-    photos_lourde: "Cette photo est trop lourde (8 Mo max). Essayez une autre photo ou envoyez-la par email après votre demande.",
-    consent: "Cochez la case pour que nous puissions vous recontacter."
+    telephone: "Ce numéro ne semble pas complet. Exemple : 06 12 34 56 78 (Belgique : +32 470 12 34 56).",
+    email: "Vérifiez l'email, ou laissez ce champ vide."
   };
 
   var steps = [].slice.call(form.querySelectorAll(".devis-step"));
@@ -79,25 +83,43 @@
   }
   function formLocation() { return form.getAttribute("data-form-location") || ""; }
   function lastCta() { return ssGet("cleanibat_last_cta") || ""; }
-  function radioValue(name) {
-    var r = q('input[name="' + name + '"]:checked');
-    return r ? r.value : "";
+  function services() {
+    return qa('input[name="services[]"]:checked').map(function (c) { return c.value; });
   }
-  function service() { return radioValue("service"); }
+  function has(list, v) { return list.indexOf(v) !== -1; }
+  function isUpper(w) { return letters(w) >= 2 && w.toUpperCase() === w; }
+  function firstName(full) {
+    var p = String(full || "").trim().split(/\s+/);
+    if (p.length < 2) return "";
+    return isUpper(p[0]) && !isUpper(p[p.length - 1]) ? p[1] : p[0];
+  }
+  function needsSize() { var s = services(); return SIZED.some(function (v) { return has(s, v); }); }
   var LETTER_RE = null;
-  try { LETTER_RE = new RegExp("\\p{L}", "gu"); } catch (e) { LETTER_RE = /[A-Za-z\u00C0-\u024F]/g; }
+  try { LETTER_RE = new RegExp("\\p{L}", "gu"); } catch (e) { LETTER_RE = /[A-Za-zÀ-ɏ]/g; }
   function letters(s) { return (String(s).match(LETTER_RE) || []).length; }
 
-  /* ---------- Téléphone (même règle que contact.php) ---------- */
-  function phoneNational(raw) {
-    var d = String(raw || "").replace(/[\s.\-()]/g, "");
-    var m = /^(?:\+33|0033|0)([1-79]\d{8})$/.exec(d);
-    if (!m) return null;
-    var nine = m[1];
-    if (/(\d)\1{7}/.test(nine) || "0" + nine === "0123456789") return null;
-    return "0" + nine;
+  /* ---------- Téléphone (même règle que contact.php) : France ou Belgique ---------- */
+  function phoneE164(raw) {
+    var d = String(raw || "").replace(/\(0\)/g, "").replace(/[\s.\-()\/]/g, "");
+    var m;
+    // Code postal belge (4 chiffres) : « 0470 12 34 56 » = numéro belge.
+    if (/^\d{4}$/.test(val("code_postal"))) {
+      m = /^0(\d{8,9})$/.exec(d);
+      if (m && !/(\d)\1{6}/.test(m[1])) return "+32" + m[1];
+    }
+    m = /^(?:\+33|0033|0)([1-79]\d{8})$/.exec(d);
+    if (m) {
+      if (/(\d)\1{7}/.test(m[1]) || "0" + m[1] === "0123456789") return null;
+      return "+33" + m[1];
+    }
+    m = /^(?:\+32|0032)(\d{8,9})$/.exec(d);
+    if (m && !/(\d)\1{6}/.test(m[1])) return "+32" + m[1];
+    return null;
   }
-  function phonePretty(nat) { return nat.replace(/(\d{2})(?=\d)/g, "$1 "); }
+  function phonePretty(e164) {
+    if (e164.indexOf("+33") === 0) return ("0" + e164.slice(3)).replace(/(\d{2})(?=\d)/g, "$1 ");
+    return e164;
+  }
   function emailOk(s) { return /^[^\s@]+@[^\s@.]+(\.[^\s@.]+)*\.[A-Za-z]{2,}$/.test(s); }
 
   /* ---------- Initialisation ---------- */
@@ -109,14 +131,12 @@
     if (/[?&]test=1(&|$)/.test(window.location.search)) setHidden("_test", "1");
   } catch (e) {}
 
-  var progressItems = qa(".devis-progress li");
+  var bar = q(".devis-bar span");
   var countEl = q(".devis-count");
   var liveEl = document.getElementById("devisLive");
   var submitBtn = q(".devis-submit");
   var submitLabel = submitBtn ? submitBtn.textContent : "";
 
-  // Barre Retour / Continuer : rendue par site/form.py (pas de décalage au
-  // démarrage) ; créée ici seulement si elle manque.
   var nav = q(".devis-nav");
   if (!nav) {
     nav = document.createElement("div");
@@ -129,22 +149,76 @@
   var backBtn = q(".devis-back", nav);
   var nextBtn = q(".devis-next", nav);
 
-  /* ---------- Sous-blocs de l'étape 2 ---------- */
-  function applySubs() {
-    var s = service();
-    qa(".devis-sub").forEach(function (sub) {
-      var fors = (sub.getAttribute("data-for") || "").split(/\s+/);
-      var show = fors.indexOf(s) !== -1 || fors.indexOf("*") !== -1;
-      sub.hidden = !show;
-      sub.classList.remove("is-off");
-      qa("input, select, textarea", sub).forEach(function (f) { f.disabled = !show; });
-    });
+  /* Rappel des travaux choisis (écrans 2 à 4) : « Pour : Toiture + Gouttières · Modifier » */
+  var recap = document.createElement("p");
+  recap.className = "devis-recap";
+  recap.hidden = true;
+  var head = q(".devis-head");
+  if (head) head.appendChild(recap);
+  function tileLabel(v) {
+    var c = q('input[name="services[]"][value="' + v + '"]');
+    var t = c && c.parentNode ? q(".choice-title", c.parentNode) : null;
+    return t ? t.textContent : v;
   }
+  function renderRecap(n) {
+    var s = services();
+    recap.hidden = n === 1 || !s.length;
+    if (recap.hidden) return;
+    recap.textContent = "Pour : " + s.map(tileLabel).join(" + ") + " · ";
+    var b = document.createElement("button");
+    b.type = "button";
+    b.textContent = "Modifier";
+    b.addEventListener("click", function () { goTo(1, true); });
+    recap.appendChild(b);
+  }
+
+  /* ---------- Écran 2 : une seule échelle de taille ---------- */
+  function scaleFor(s) {
+    if (has(s, "toiture") || has(s, "facade")) return "toiture";
+    if (has(s, "terrasse")) return "terrasse";
+    return "";
+  }
+  function applyScale() {
+    var s = services();
+    var scale = scaleFor(s);
+    qa(".size-group").forEach(function (g) {
+      var show = g.getAttribute("data-scale") === scale;
+      g.hidden = !show;
+      qa("input", g).forEach(function (f) {
+        f.disabled = !show;
+        if (!show) f.checked = false;
+      });
+    });
+    qa("[data-scale-title]").forEach(function (t) { t.hidden = t.getAttribute("data-scale-title") !== scale; });
+    var legend = q(".devis-legend", steps[1]);
+    if (legend) {
+      var key = has(s, "toiture") ? "toiture" : has(s, "facade") ? "facade" : "terrasse";
+      legend.textContent = LEGENDS[key];
+    }
+  }
+  function applyPro() {
+    var box = q(".devis-societe");
+    var pro = el("pro");
+    if (box && pro) {
+      if (pro.checked) box.removeAttribute("data-off");
+      else box.setAttribute("data-off", "");
+    }
+  }
+
+  /* ---------- Écrans actifs ---------- */
+  function active() {
+    var list = [1];
+    if (needsSize()) list.push(2);
+    list.push(3, 4);
+    return list;
+  }
+  function nextOf(n) { var a = active(); for (var i = 0; i < a.length; i++) if (a[i] > n) return a[i]; return n; }
+  function prevOf(n) { var a = active(); for (var i = a.length - 1; i >= 0; i--) if (a[i] < n) return a[i]; return 1; }
 
   /* ---------- Erreurs ---------- */
   function errorTarget(name) {
     if (name === "service") return document.getElementById("g-service");
-    return el(name === "photos" ? "photos[]" : name);
+    return el(name);
   }
   function setError(name, msg) {
     var p = document.getElementById(name + "-err");
@@ -159,9 +233,7 @@
     if (t && t.removeAttribute) t.removeAttribute("aria-invalid");
   }
   function focusField(name) {
-    var t;
-    if (name === "service") t = q('input[name="service"]:checked') || q('input[name="service"]');
-    else t = errorTarget(name);
+    var t = name === "service" ? q('input[name="services[]"]') : errorTarget(name);
     if (t && t.focus) {
       try { t.focus({ preventScroll: false }); } catch (e) { t.focus(); }
     }
@@ -171,25 +243,22 @@
   function validate(n) {
     var errs = [];
     if (n === 1) {
-      if (!service()) errs.push(["service", MSG.service]);
+      if (!services().length) errs.push(["service", MSG.service]);
     } else if (n === 3) {
-      if (!/^\d{5}$/.test(val("code_postal"))) errs.push(["code_postal", MSG.code_postal]);
+      if (!/^\d{4,5}$/.test(val("code_postal"))) errs.push(["code_postal", MSG.code_postal]);
       if (!val("ville")) errs.push(["ville", MSG.ville]);
     } else if (n === 4) {
-      if (letters(val("prenom")) < 2) errs.push(["prenom", MSG.prenom]);
-      if (letters(val("nom")) < 2) errs.push(["nom", MSG.nom]);
+      if (letters(val("nom_complet")) < 2) errs.push(["nom_complet", MSG.nom_complet]);
       var tel = val("telephone");
       if (!tel) errs.push(["telephone", MSG.telephone_vide]);
-      else if (!phoneNational(tel)) errs.push(["telephone", MSG.telephone]);
+      else if (!phoneE164(tel)) errs.push(["telephone", MSG.telephone]);
       var mail = val("email");
       if (mail && !emailOk(mail)) errs.push(["email", MSG.email]);
-      var c = el("consent");
-      if (c && !c.checked) errs.push(["consent", MSG.consent]);
     }
     return errs;
   }
   function stepFields(n) {
-    return { 1: ["service"], 2: [], 3: ["code_postal", "ville"], 4: ["prenom", "nom", "telephone", "email", "consent"] }[n] || [];
+    return { 1: ["service"], 2: [], 3: ["code_postal", "ville"], 4: ["nom_complet", "telephone", "email"] }[n] || [];
   }
   function showErrors(n, errs) {
     stepFields(n).forEach(clearError);
@@ -207,12 +276,23 @@
     }
   }
 
+  /* ---------- Comptage des écrans vus (sans cookie, sans identifiant) ---------- */
+  function stat(n) {
+    try {
+      var url = STAT_URL + n + "&loc=" + encodeURIComponent(formLocation());
+      if (window.fetch) fetch(url, { cache: "no-store", credentials: "omit", keepalive: true }).catch(function () {});
+      else (new Image()).src = url;
+    } catch (e) {}
+  }
+
   /* ---------- Navigation ---------- */
   var stepsPushed = {};
   function pushStep(n) {
     if (stepsPushed[n]) return;
     stepsPushed[n] = true;
-    push({ event: "form_step", form_id: FORM_ID, step_number: n, step_name: STEP_NAMES[n - 1] || "", service: service() });
+    stat(n);
+    push({ event: "form_step", form_id: FORM_ID, step_number: n, step_name: STEP_NAMES[n - 1] || "",
+      service: services().join(",") });
   }
   function scrollToForm() {
     try {
@@ -224,16 +304,18 @@
   }
   function goTo(n, focus) {
     n = Math.max(1, Math.min(N, n));
+    if (!needsSize()) qa('input[name="surface"]').forEach(function (f) { f.checked = false; });
+    if (n === 2 && !needsSize()) n = 3;
     current = n;
-    if (n === 2) applySubs();
+    if (n === 2) applyScale();
     steps.forEach(function (s, i) { s.classList.toggle("is-active", i + 1 === n); });
-    progressItems.forEach(function (li, i) {
-      li.classList.toggle("is-done", i + 1 < n);
-      if (i + 1 === n) li.setAttribute("aria-current", "step");
-      else li.removeAttribute("aria-current");
-    });
-    if (countEl) countEl.textContent = "Étape " + n + " sur " + N;
+    var a = active();
+    var pos = a.indexOf(n) + 1;
+    if (bar) bar.style.width = Math.round((pos / a.length) * 100) + "%";
+    if (countEl) countEl.textContent = "Étape " + pos + " sur " + a.length;
+    renderRecap(n);
     backBtn.hidden = n === 1;
+    // Écran taille : un clic suffit, pas de bouton Continuer (sauf au clavier).
     nextBtn.hidden = n === N;
     form.classList.toggle("is-last-step", n === N);
     if (started) pushStep(n);
@@ -244,41 +326,38 @@
         try { legend.focus({ preventScroll: true }); } catch (e) { legend.focus(); }
       }
     }
-    // Pas de brouillon tant que le visiteur n'a pas touché au formulaire : sinon
-    // le service et la commune par défaut d'une page (ex. Lens) seraient
-    // restaurés sur la page suivante (ex. Lille ou façade).
     if (started) saveSoon();
   }
   function next() {
     var errs = validate(current);
     if (errs.length) { showErrors(current, errs); return false; }
     stepFields(current).forEach(clearError);
-    goTo(current + 1, true);
+    goTo(nextOf(current), true);
     return true;
   }
   nextBtn.addEventListener("click", function () { start(); next(); });
-  backBtn.addEventListener("click", function () { goTo(current - 1, true); });
+  backBtn.addEventListener("click", function () { goTo(prevOf(current), true); });
 
-  /* Étape 1 : un clic ou un toucher sur une carte passe à l'étape 2 (pas au clavier). */
+  /* Écran taille : un clic ou un toucher sur une carte passe à la suite (pas au clavier). */
   var autoTimer = null;
   form.addEventListener("click", function (e) {
-    var card = e.target && e.target.closest ? e.target.closest(".choice-card") : null;
-    if (!card || current !== 1 || !(e.detail > 0)) return;
+    var card = e.target && e.target.closest ? e.target.closest(".size-card") : null;
+    if (!card || current !== 2 || !(e.detail > 0)) return;
     clearTimeout(autoTimer);
-    autoTimer = setTimeout(function () { if (current === 1 && service()) next(); }, 250);
+    autoTimer = setTimeout(function () { if (current === 2) next(); }, 250);
   });
   form.addEventListener("change", function (e) {
     var t = e.target;
     if (!t || !t.name) return;
-    if (t.name === "service") { clearError("service"); applySubs(); }
-    if (t.name === "consent" && t.checked) clearError("consent");
+    if (t.name === "services[]") clearError("service");
+    if (t.name === "pro") applyPro();
   });
 
-  /* Entrée = Continuer (sauf à la dernière étape, où elle envoie). */
+  /* Entrée = Continuer (sauf au dernier écran, où elle envoie). */
   form.addEventListener("keydown", function (e) {
     if (e.key !== "Enter" || current >= N) return;
     var t = e.target;
-    if (!t || t.tagName === "TEXTAREA" || t.tagName === "BUTTON" || t.tagName === "A" || t.type === "file") return;
+    if (!t || t.tagName === "TEXTAREA" || t.tagName === "BUTTON" || t.tagName === "A") return;
     e.preventDefault();
     start();
     next();
@@ -290,7 +369,11 @@
   var tokenPromise = null;
   function fetchToken() {
     if (!window.fetch) return Promise.resolve(false);
-    tokenPromise = fetch(TOKEN_URL, { cache: "no-store", credentials: "same-origin" })
+    var ctrl = window.AbortController ? new AbortController() : null;
+    var timer = ctrl ? setTimeout(function () { try { ctrl.abort(); } catch (e) {} }, 8000) : null;
+    tokenPromise = fetch(TOKEN_URL, ctrl ? { cache: "no-store", credentials: "same-origin", signal: ctrl.signal }
+      : { cache: "no-store", credentials: "same-origin" })
+      .then(function (r) { if (timer) clearTimeout(timer); return r; })
       .then(function (r) { if (!r.ok) throw new Error("jeton " + r.status); return r.json(); })
       .then(function (j) {
         if (!j || !j.t || !j.h) throw new Error("jeton invalide");
@@ -388,8 +471,8 @@
     cpInput.addEventListener("input", function () {
       var digits = cpInput.value.replace(/\D/g, "").slice(0, 5);
       if (digits !== cpInput.value) cpInput.value = digits;
+      if (digits.length >= 4) clearError("code_postal");
       if (digits.length === 5) {
-        clearError("code_postal");
         if (digits !== lastCp) { lastCp = digits; lookupCp(digits); }
       } else {
         lastCp = "";
@@ -406,155 +489,28 @@
   var telInput = el("telephone");
   if (telInput) {
     telInput.addEventListener("blur", function () {
-      var nat = phoneNational(telInput.value);
-      if (nat) { telInput.value = phonePretty(nat); clearError("telephone"); }
+      var e164 = phoneE164(telInput.value);
+      if (e164) { telInput.value = phonePretty(e164); clearError("telephone"); }
     });
   }
-  ["prenom", "nom", "email"].forEach(function (name) {
+  ["nom_complet", "telephone", "email"].forEach(function (name) {
     var f = el(name);
     if (f) f.addEventListener("input", function () { if (f.getAttribute("aria-invalid")) clearError(name); });
   });
 
-  /* ---------- Photos : 3 max, réduites à 1600 px ---------- */
-  var photoInput = el("photos[]");
-  var thumbs = document.getElementById("devisThumbs");
-  var photos = []; // [{file, url}]
-  var photoJobs = 0;
-  var photoWaiters = [];
-  var canDT = false;
-  try { canDT = typeof DataTransfer === "function" && !!new DataTransfer().items; } catch (e) { canDT = false; }
-
-  function photosIdle() {
-    return photoJobs === 0 ? Promise.resolve() : new Promise(function (res) { photoWaiters.push(res); });
-  }
-  function jobDone() {
-    photoJobs = Math.max(0, photoJobs - 1);
-    if (photoJobs === 0) { var w = photoWaiters; photoWaiters = []; w.forEach(function (f) { f(); }); }
-  }
-  function decodeImg(file) {
-    return new Promise(function (resolve, reject) {
-      var url = URL.createObjectURL(file);
-      var img = new Image();
-      img.onload = function () { resolve({ src: img, done: function () { URL.revokeObjectURL(url); } }); };
-      img.onerror = function () { URL.revokeObjectURL(url); reject(new Error("decode")); };
-      img.src = url;
-    });
-  }
-  function decode(file) {
-    if (window.createImageBitmap) {
-      try {
-        return createImageBitmap(file, { imageOrientation: "from-image" })
-          .then(function (bmp) { return { src: bmp, done: function () { if (bmp.close) bmp.close(); } }; })
-          .catch(function () { return decodeImg(file); });
-      } catch (e) { return decodeImg(file); }
-    }
-    return decodeImg(file);
-  }
-  function compress(file, n) {
-    var keepOriginal = function () { return file.size <= MAX_PHOTO_BYTES ? file : null; };
-    return decode(file).then(function (d) {
-      var w = d.src.naturalWidth || d.src.width;
-      var h = d.src.naturalHeight || d.src.height;
-      if (!w || !h) { d.done(); return keepOriginal(); }
-      var scale = Math.min(1, PHOTO_MAX_SIDE / Math.max(w, h));
-      var canvas = document.createElement("canvas");
-      canvas.width = Math.max(1, Math.round(w * scale));
-      canvas.height = Math.max(1, Math.round(h * scale));
-      var ctx = canvas.getContext("2d");
-      ctx.fillStyle = "#fff";
-      ctx.fillRect(0, 0, canvas.width, canvas.height);
-      ctx.drawImage(d.src, 0, 0, canvas.width, canvas.height);
-      d.done();
-      return new Promise(function (resolve) {
-        if (!canvas.toBlob) { resolve(keepOriginal()); return; }
-        canvas.toBlob(function (blob) {
-          if (!blob) { resolve(keepOriginal()); return; }
-          try {
-            var out = new File([blob], "photo-" + n + ".jpg", { type: "image/jpeg", lastModified: Date.now() });
-            resolve(out.size < file.size || file.size > MAX_PHOTO_BYTES ? out : keepOriginal());
-          } catch (e) { resolve(keepOriginal()); }
-        }, "image/jpeg", 0.72);
-      });
-    }).catch(function () { return keepOriginal(); });
-  }
-  function syncInput() {
-    if (!canDT || !photoInput) return;
-    try {
-      var dt = new DataTransfer();
-      photos.forEach(function (p) { dt.items.add(p.file); });
-      photoInput.files = dt.files;
-    } catch (e) {}
-  }
-  function renderThumbs() {
-    if (!thumbs) return;
-    thumbs.innerHTML = "";
-    photos.forEach(function (p, i) {
-      var li = document.createElement("li");
-      var img = document.createElement("img");
-      img.alt = "";
-      img.width = 72;
-      img.height = 72;
-      img.src = p.url;
-      var b = document.createElement("button");
-      b.type = "button";
-      b.setAttribute("aria-label", "Retirer la photo " + (i + 1));
-      b.textContent = "×";
-      b.addEventListener("click", function () {
-        try { URL.revokeObjectURL(p.url); } catch (e) {}
-        photos.splice(photos.indexOf(p), 1);
-        syncInput();
-        renderThumbs();
-        clearError("photos");
-        if (photoInput) photoInput.focus();
-      });
-      li.appendChild(img);
-      li.appendChild(b);
-      thumbs.appendChild(li);
-    });
-    thumbs.hidden = photos.length === 0;
-  }
-  if (photoInput) {
-    photoInput.addEventListener("change", function () {
-      clearError("photos");
-      var picked = [].slice.call(photoInput.files || []);
-      if (!canDT) {
-        // Navigateur ancien : on ne peut pas modifier la sélection, on la contrôle seulement.
-        if (picked.length > MAX_PHOTOS) { photoInput.value = ""; setError("photos", MSG.photos_max); return; }
-        for (var i = 0; i < picked.length; i++) {
-          if (picked[i].size > MAX_PHOTO_BYTES) { photoInput.value = ""; setError("photos", MSG.photos_lourde); return; }
-        }
-        return;
-      }
-      var room = MAX_PHOTOS - photos.length;
-      if (picked.length > room) setError("photos", MSG.photos_max);
-      picked = picked.slice(0, Math.max(0, room));
-      syncInput(); // remet la sélection courante (sans les nouvelles) pendant le traitement
-      picked.forEach(function (file) {
-        photoJobs++;
-        var n = photos.length + photoJobs;
-        compress(file, n).then(function (out) {
-          if (!out) { setError("photos", MSG.photos_lourde); return; }
-          if (photos.length >= MAX_PHOTOS) { setError("photos", MSG.photos_max); return; }
-          var url = "";
-          try { url = URL.createObjectURL(out); } catch (e) {}
-          photos.push({ file: out, url: url });
-          syncInput();
-          renderThumbs();
-        }).then(jobDone, jobDone);
-      });
-    });
-  }
-
   /* ---------- Brouillon (sessionStorage) ---------- */
-  var SKIP = { _t: 1, _h: 1, _b: 1, _js: 1, _test: 1, website: 1, "photos[]": 1, form_location: 1 };
+  var SKIP = { _t: 1, _h: 1, _b: 1, _js: 1, _test: 1, website: 1, form_location: 1, option: 1 };
   var saveTimer = null;
   function save() {
     var data = { step: current, f: {} };
-    qa(".devis-step input, .devis-step textarea, .devis-step select").forEach(function (f) {
-      if (!f.name || SKIP[f.name] || f.type === "file") return;
+    qa(".devis-step input, .devis-step select").forEach(function (f) {
+      if (!f.name || SKIP[f.name]) return;
       if (f.type === "radio") { if (f.checked) data.f[f.name] = f.value; }
-      else if (f.type === "checkbox") { if (f.checked) data.f[f.name] = f.value || "on"; }
-      else if (f.value) data.f[f.name] = f.value;
+      else if (f.type === "checkbox") {
+        if (!f.checked) return;
+        if (/\[\]$/.test(f.name)) (data.f[f.name] = data.f[f.name] || []).push(f.value);
+        else data.f[f.name] = "on";
+      } else if (f.value) data.f[f.name] = f.value;
     });
     ssSet(STORE_KEY, JSON.stringify(data));
   }
@@ -566,48 +522,51 @@
     var data = null;
     try { data = JSON.parse(ssGet(STORE_KEY) || "null"); } catch (e) { data = null; }
     if (!data || !data.f) return 0;
+    qa('input[name="services[]"]').forEach(function (c) { c.checked = false; });
     Object.keys(data.f).forEach(function (name) {
       if (SKIP[name]) return;
       var v = data.f[name];
       qa('[name="' + name.replace(/"/g, "") + '"]').forEach(function (f) {
-        if (f.type === "radio" || f.type === "checkbox") f.checked = f.value === v || (f.type === "checkbox" && v === "on");
-        else if (f.type !== "file") f.value = v;
+        if (f.type === "checkbox") f.checked = Array.isArray(v) ? v.indexOf(f.value) !== -1 : v === "on";
+        else if (f.type === "radio") f.checked = f.value === v;
+        else f.value = v;
       });
     });
-    // Commune par défaut de la page (ex. Lens) restaurée telle quelle : elle reste
-    // « automatique » et sera remplacée par la recherche du code postal.
     if (val("ville")) villeAuto = val("ville") === (form.getAttribute("data-default-ville") || "");
     if (val("code_postal").length === 5) { lastCp = val("code_postal"); zoneCheck(lastCp, ""); }
     return parseInt(data.step, 10) || 1;
   }
-  function selectService(v) {
-    var r = q('input[name="service"][value="' + v + '"]');
+  function selectTile(v) {
+    var r = q('input[name="services[]"][value="' + v + '"]');
     if (r) { r.checked = true; return true; }
     return false;
   }
 
+  var proDefault = el("pro") ? el("pro").defaultChecked : false;
   var startStep = restore();
-  var urlService = "";
+  if (el("pro") && !proDefault) el("pro").checked = false;
   try {
     var m = /[?&]besoin=([^&#]+)/.exec(window.location.search);
     if (m) {
-      urlService = decodeURIComponent(m[1].replace(/\+/g, " ")).toLowerCase();
-      urlService = ALIASES[urlService] || urlService;
+      var u = decodeURIComponent(m[1].replace(/\+/g, " ")).toLowerCase();
+      u = ALIASES[u] || u;
+      if (u === "pro" && el("pro")) el("pro").checked = true;
+      else if (has(TILES, u)) {
+        qa('input[name="services[]"]').forEach(function (c) { c.checked = c.value === u; });
+        startStep = Math.max(startStep, 2);
+      }
+      if (/hydrofuge/.test(m[1]) && el("option")) el("option").value = "hydrofuge";
     }
-  } catch (e) { urlService = ""; }
-  var defService = form.getAttribute("data-default-service") || "";
-  if (urlService && SERVICES.indexOf(urlService) !== -1 && selectService(urlService)) {
-    startStep = Math.max(startStep, 2);
-  } else if (defService && (service() === defService || (!service() && selectService(defService)))) {
-    // service de la page (radio déjà cochée par site/form.py, ou cochée ici)
+  } catch (e) {}
+  var defTile = form.getAttribute("data-default-service") || "";
+  if (defTile && (has(services(), defTile) || (!services().length && selectTile(defTile)))) {
     startStep = Math.max(startStep, 2);
   }
   var defVille = form.getAttribute("data-default-ville") || "";
-  // Commune par défaut = valeur automatique : un code postal d'une autre commune la remplace.
   if (defVille && villeInput && !val("ville")) { villeInput.value = defVille; villeAuto = true; }
 
-  applySubs();
-  if (!service()) startStep = 1;
+  applyPro();
+  if (!services().length) startStep = 1;
   goTo(startStep || 1, false);
   if (startStep > 1 && ssGet(STORE_KEY)) start();
 
@@ -638,54 +597,55 @@
 
   form.addEventListener("submit", function (e) {
     if (sending || waiting) { e.preventDefault(); return; }
-    // Validation de toutes les étapes ; on revient sur la première en erreur.
-    for (var n = 1; n <= N; n++) {
-      var errs = validate(n);
+    var a = active();
+    for (var i = 0; i < a.length; i++) {
+      var errs = validate(a[i]);
       if (errs.length) {
         e.preventDefault();
-        if (n !== current) goTo(n, false);
-        showErrors(n, errs);
+        if (a[i] !== current) goTo(a[i], false);
+        showErrors(a[i], errs);
         return;
       }
     }
-    // Photos encore en cours de réduction, ou jeton absent / trop récent / trop vieux : on attend.
+    // Jeton absent / trop récent / trop vieux : on attend.
     var age = tokenAt ? Date.now() - tokenAt : -1;
     var needToken = !retried && (age < 0 || age > TOKEN_MAX_AGE);
     var tooRecent = age >= 0 && age < TOKEN_MIN_AGE;
-    if (photoJobs > 0 || needToken || (tooRecent && !retried)) {
+    if (needToken || (tooRecent && !retried)) {
       e.preventDefault();
       waiting = true;
       setBusy(true);
-      var p = photosIdle();
+      var p = Promise.resolve(true);
       if (needToken) {
         retried = true;
-        p = p.then(function () { return tokenPromise && age < 0 ? tokenPromise : fetchToken(); })
+        p = (tokenPromise && age < 0 ? tokenPromise : fetchToken())
           .then(function (ok) { if (!ok && !tokenAt) return fetchToken(); return ok; });
       }
       p.then(function () {
-        var a = tokenAt ? Date.now() - tokenAt : TOKEN_MIN_AGE;
-        return delay(TOKEN_MIN_AGE - a);
+        var ag = tokenAt ? Date.now() - tokenAt : TOKEN_MIN_AGE;
+        return delay(TOKEN_MIN_AGE - ag);
       }).then(function () { retried = true; resubmit(); }, function () { retried = true; resubmit(); });
       return;
     }
 
     // Envoi natif.
     sending = true;
-    var tel = phoneNational(val("telephone"));
+    var tel = phoneE164(val("telephone"));
     if (tel && telInput) telInput.value = phonePretty(tel);
     var cta = lastCta();
     if (cta) setHidden("cta_source", cta);
     try { setHidden("page_url", window.location.href); } catch (err) {}
     if (!attemptPushed) {
       attemptPushed = true;
-      push({ event: "form_submit_attempt", form_id: FORM_ID, service: service(), nb_photos: photos.length || (photoInput && photoInput.files ? photoInput.files.length : 0) });
+      stat(5);
+      push({ event: "form_submit_attempt", form_id: FORM_ID, service: services().join(",") });
     }
     ssSet(LEAD_KEY, JSON.stringify({
       ts: Date.now(),
-      service: service(),
-      prenom: val("prenom"),
+      service: services().join(","),
+      prenom: firstName(val("nom_complet")),
       email: val("email"),
-      phone_e164: tel ? "+33" + tel.slice(1) : ""
+      phone_e164: tel || ""
     }));
     save();
     setBusy(true);

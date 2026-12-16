@@ -45,21 +45,29 @@
     var q = item.querySelector(".faq-q");
     var a = item.querySelector(".faq-a");
     if (!q || !a) return;
+    // Accessibilité : état ouvert/fermé annoncé, « + » décoratif ignoré.
+    var plus = q.querySelector(".plus");
+    if (plus) plus.setAttribute("aria-hidden", "true");
+    q.setAttribute("aria-expanded", item.classList.contains("is-open") ? "true" : "false");
+    if (item.classList.contains("is-open")) a.style.maxHeight = "none"; // ouverte d'avance : jamais coupée
+    function setOpen(it, open) {
+      var ans = it.querySelector(".faq-a");
+      var btn = it.querySelector(".faq-q");
+      it.classList.toggle("is-open", open);
+      if (btn) btn.setAttribute("aria-expanded", open ? "true" : "false");
+      if (!ans) return;
+      // Hauteur exacte pendant l'animation, puis libre (texte agrandi : rien de coupé).
+      ans.style.maxHeight = open ? ans.scrollHeight + "px" : null;
+      if (open) setTimeout(function () { if (it.classList.contains("is-open")) ans.style.maxHeight = "none"; }, 320);
+    }
     q.addEventListener("click", function () {
       var isOpen = item.classList.contains("is-open");
       document.querySelectorAll(".faq-item.is-open").forEach(function (other) {
-        if (other !== item) {
-          other.classList.remove("is-open");
-          other.querySelector(".faq-a").style.maxHeight = null;
-        }
+        if (other !== item) setOpen(other, false);
       });
-      if (isOpen) {
-        item.classList.remove("is-open");
-        a.style.maxHeight = null;
-      } else {
-        item.classList.add("is-open");
-        a.style.maxHeight = a.scrollHeight + "px";
-      }
+      if (isOpen && a.style.maxHeight === "none") a.style.maxHeight = a.scrollHeight + "px";
+      if (isOpen) { void a.offsetHeight; }
+      setOpen(item, !isOpen);
     });
   });
 
