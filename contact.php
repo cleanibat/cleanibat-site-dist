@@ -1340,6 +1340,18 @@ if ($status === 'ok' || ($status === 'test' && $testMake)) {
     }
     $payload['origine'] = $origine;
     $payload['origine_detail'] = $origineDetail;
+    // Tout le suivi en un seul champ JSON (texte) : Make le recopie tel quel vers agent-setter /lead (« "suivi": {{1.suivi}} »),
+    // sans risque qu'un guillemet dans une URL casse le corps de la requête.
+    $suivi = array();
+    foreach (array_merge($TRACKING, array('gbraid', 'wbraid', 'msclkid', 'fbc', 'fbp')) as $k) {
+        if ($A[$k] !== '') {
+            $suivi[$k] = $A[$k];
+        }
+    }
+    $suivi['origine'] = $origine;
+    $suivi['origine_detail'] = $origineDetail;
+    $suivi['ref_site'] = $leadId;
+    $payload['suivi'] = json_encode($suivi, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
     $payload = array_map('strval', $payload);
     $json = json_encode($payload, JSON_UNESCAPED_UNICODE);
 
