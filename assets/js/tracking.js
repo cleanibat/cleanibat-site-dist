@@ -116,6 +116,10 @@
       gclid: params.gclid || "",
       fbclid: params.fbclid || "",
       msclkid: params.msclkid || "",
+      gbraid: params.gbraid || "",
+      wbraid: params.wbraid || "",
+      /* Format Meta de l'identifiant de clic : fb.1.<horodatage ms>.<fbclid> */
+      fbc: params.fbclid ? "fb.1." + Date.now() + "." + params.fbclid : "",
       landing_page: window.location.pathname,
       referrer: document.referrer || "direct",
       timestamp: Date.now(),
@@ -194,10 +198,34 @@
 
   var forms = document.querySelectorAll(".js-track-form");
 
-  /* gclid / fbclid : seulement avec l'accord du visiteur */
+  function readCookie(name) {
+    try {
+      var m = document.cookie.match(new RegExp("(?:^|; )" + name + "=([^;]*)"));
+      return m ? decodeURIComponent(m[1]).slice(0, 300) : "";
+    } catch (e) {
+      return "";
+    }
+  }
+
+  /* Cookie Google « GCL.<horodatage>.<identifiant> » (posé par le Conversion Linker) */
+  function gclCookie(name) {
+    var v = readCookie(name).split(".");
+    return v.length >= 3 ? v.slice(2).join(".") : "";
+  }
+
+  /* Identifiants publicitaires : seulement avec l'accord du visiteur.
+     gclid / gbraid / wbraid : conversions hors ligne Google Ads ;
+     fbc / fbp : API Conversions Meta (fbc rebâti depuis le fbclid si le pixel n'a pas posé _fbc). */
   function fillAdIds(form, granted) {
-    fillHiddenField(form, "gclid", granted ? lastTouch.gclid : "");
-    fillHiddenField(form, "fbclid", granted ? lastTouch.fbclid : "");
+    var t = lastTouch || {};
+    var fbc = t.fbc || (t.fbclid ? "fb.1." + (t.timestamp || Date.now()) + "." + t.fbclid : "");
+    fillHiddenField(form, "gclid", granted ? t.gclid || gclCookie("_gcl_aw") : "");
+    fillHiddenField(form, "gbraid", granted ? t.gbraid || gclCookie("_gcl_gb") : "");
+    fillHiddenField(form, "wbraid", granted ? t.wbraid || "" : "");
+    fillHiddenField(form, "msclkid", granted ? t.msclkid || "" : "");
+    fillHiddenField(form, "fbclid", granted ? t.fbclid : "");
+    fillHiddenField(form, "fbc", granted ? readCookie("_fbc") || fbc : "");
+    fillHiddenField(form, "fbp", granted ? readCookie("_fbp") : "");
   }
 
   function refreshContext(form) {

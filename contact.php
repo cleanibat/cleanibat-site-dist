@@ -893,7 +893,7 @@ $A = array();
 foreach ($TRACKING as $k) {
     $A[$k] = cb_clean(cb_post($k), 300);
 }
-foreach (array('gbraid', 'wbraid', 'msclkid') as $k) {
+foreach (array('gbraid', 'wbraid', 'msclkid', 'fbc', 'fbp') as $k) {
     $A[$k] = cb_clean(cb_post($k), 300);
 }
 
@@ -1334,6 +1334,12 @@ if ($status === 'ok' || ($status === 'test' && $testMake)) {
     $payload['code_postal'] = $F['code_postal'];
     $payload['photos_count'] = (string) $nbPhotos;
     $payload['lead_id'] = $leadId;
+    // Suivi publicitaire complet (18/12/2026) : conversions hors ligne Google Ads et API Conversions Meta.
+    foreach (array('gbraid', 'wbraid', 'msclkid', 'fbc', 'fbp') as $k) {
+        $payload[$k] = $A[$k];
+    }
+    $payload['origine'] = $origine;
+    $payload['origine_detail'] = $origineDetail;
     $payload = array_map('strval', $payload);
     $json = json_encode($payload, JSON_UNESCAPED_UNICODE);
 
