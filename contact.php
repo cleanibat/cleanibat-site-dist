@@ -256,6 +256,74 @@ function cb_log($file, $line)
     @chmod($path, 0600);
 }
 
+/* Appel direct à l'agent (agent-setter /lead), sans dépendre de Make (18/12/2026). Make reste en secours. */
+function cb_agent_url()
+{
+    $cfg = cb_config();
+    $u = (isset($cfg['agent_url']) && is_string($cfg['agent_url']) && preg_match('~^https://~', $cfg['agent_url']))
+        ? $cfg['agent_url'] : 'https://wrsbmwokvxwvdrwwtjfz.supabase.co/functions/v1/agent-setter';
+    return rtrim($u, '/');
+}
+
+function cb_http_json($url, array $body, array $headers, $timeout)
+{
+    if (!function_exists('curl_init')) {
+        return array(0, '');
+    }
+    $ch = curl_init($url);
+    curl_setopt_array($ch, array(
+        CURLOPT_POST => true,
+        CURLOPT_RETURNTRANSFER => true,
+        CURLOPT_CONNECTTIMEOUT => 4,
+        CURLOPT_TIMEOUT => $timeout,
+        CURLOPT_HTTPHEADER => array_merge(array('Content-Type: application/json; charset=utf-8'), $headers),
+        CURLOPT_POSTFIELDS => json_encode($body, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES),
+    ));
+    $out = curl_exec($ch);
+    $code = (int) curl_getinfo($ch, CURLINFO_HTTP_CODE);
+    curl_close($ch);
+    return array($code, is_string($out) ? $out : '');
+}
+
+/**
+ * Clé propre au site pour /lead : générée ici, gardée dans le dossier privé, inscrite UNE fois auprès de l'agent
+ * (POST /site/inscription, accepté seulement depuis l'IP de ce serveur et quand Aymeric a ouvert l'inscription).
+ * L'agent ne garde que son empreinte. Aucune clé dans le dépôt.
+ */
+function cb_site_token()
+{
+    $f = cb_private_dir() . '/agent_site_token';
+    $t = is_file($f) ? trim((string) @file_get_contents($f)) : '';
+    if (preg_match('/^[a-f0-9]{64}$/', $t)) {
+        return $t;
+    }
+    $t = bin2hex(random_bytes(32));
+    list($code, $out) = cb_http_json(cb_agent_url() . '/site/inscription', array('token' => $t), array(), 10);
+    $r = json_decode($out, true);
+    if ($code === 200 && is_array($r) && isset($r['statut']) && $r['statut'] === 'ok') {
+        @file_put_contents($f, $t, LOCK_EX);
+        @chmod($f, 0600);
+        return $t;
+    }
+    cb_log('make.log', 'inscription_cle_agent http=' . $code . ' statut=' . (is_array($r) && isset($r['statut']) ? $r['statut'] : '?'));
+    return '';
+}
+
+function cb_agent_lead(array $body)
+{
+    $t = cb_site_token();
+    if ($t === '') {
+        return 'sans_cle';
+    }
+    list($code, $out) = cb_http_json(cb_agent_url() . '/lead', $body, array('x-site-token: ' . $t), 25);
+    if ($code === 401) {
+        @unlink(cb_private_dir() . '/agent_site_token'); // clé révoquée côté agent : réinscription possible plus tard
+    }
+    $r = json_decode($out, true);
+    return 'http=' . $code . (is_array($r) && isset($r['statut'])
+        ? ' statut=' . $r['statut'] . ' lead=' . (isset($r['lead_id']) ? $r['lead_id'] : '') : '');
+}
+
 function cb_ini_bytes($v)
 {
     $v = trim((string) $v);
@@ -663,6 +731,15 @@ if ($method === 'GET' && isset($_GET['jeton'])) {
     header('X-Robots-Tag: noindex, nofollow');
     $t = (string) time();
     echo json_encode(array('t' => (int) $t, 'h' => cb_sig($t), 'b' => cb_bind($t)));
+    exit;
+}
+
+// Inscription de la clé du site auprès de l'agent (sans effet si elle existe déjà ou si l'inscription est fermée).
+if ($method === 'GET' && isset($_GET['agent']) && $_GET['agent'] === 'inscription') {
+    header('Content-Type: application/json; charset=utf-8');
+    header('Cache-Control: no-store');
+    header('X-Robots-Tag: noindex, nofollow');
+    echo json_encode(array('cle' => cb_site_token() !== ''));
     exit;
 }
 
@@ -1354,6 +1431,22 @@ if ($status === 'ok' || ($status === 'test' && $testMake)) {
     $payload['suivi'] = json_encode($suivi, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
     $payload = array_map('strval', $payload);
     $json = json_encode($payload, JSON_UNESCAPED_UNICODE);
+
+    // 9 bis. Lead envoyé directement à l'agent, AVANT Make : l'appel de Make à /lead arrive ensuite sur un doublon
+    // et ne fait que compléter le suivi. Le navigateur est déjà libéré (étape 8), l'attente ne gêne pas le visiteur.
+    $direct = cb_agent_lead(array(
+        'nom' => trim($F['prenom'] . ' ' . $F['nom']),
+        'telephone' => $phoneE164,
+        'email' => $emailOk ? $email : '',
+        'ville' => $F['ville'],
+        'code_postal' => $F['code_postal'],
+        'prestation' => $serviceMake,
+        'surface_m2' => $F['surface'],
+        'message' => 'Délai : ' . $F['delai'] . "\nSurface : " . $F['surface'] . " m2\n" . $synth,
+        'source' => $status === 'test' ? 'test' : 'Formulaire Site',
+        'suivi' => $suivi,
+    ));
+    cb_log('make.log', $leadId . ' agent_direct ' . $direct);
 
     $code = 0;
     $err = '';
