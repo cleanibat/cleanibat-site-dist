@@ -1,0 +1,39 @@
+/* Pages cool roofing (site/pages/cool_roof.py) : héros sans photo, schéma, tableau d'intérêt. */
+.cr-hero{min-height:0;padding-bottom:56px;}
+.cr-hero .hero-inner{padding-top:calc(var(--header-h) + 28px);}
+.cr-hero-grid{display:grid;grid-template-columns:minmax(0,1.15fr) minmax(0,.85fr);gap:48px;align-items:center;}
+.cr-hero h1{font-size:clamp(30px,4vw,48px);}
+.cr-hero .hero-meta{margin-top:26px;}
+.cr-hero-art svg{width:100%;height:auto;display:block;}
+.cr-schema{max-width:940px;margin:0 auto;}
+.cr-schema svg{width:100%;height:auto;display:block;}
+.cr-schema-pair{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:22px;}
+.cr-schema figure{margin:0;background:var(--white);border:1px solid var(--gray-200);border-radius:16px;padding:22px;}
+.cr-schema figcaption{font-size:15px;color:var(--gray-700);margin-top:14px;}
+.cr-schema figcaption strong{display:block;font-family:var(--font-head);font-size:17px;color:var(--blue-900);margin-bottom:4px;}
+.cr-fit{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:22px;max-width:940px;margin:0 auto;}
+.cr-fit>div{border-radius:16px;padding:26px;background:var(--white);border:1px solid var(--gray-200);}
+.cr-fit>div:first-child{border-color:var(--green-500);}
+.cr-fit h3{font-size:18px;margin:0 0 14px;}
+.cr-fit ul{list-style:none;margin:0;padding:0;}
+.cr-fit li{position:relative;padding:9px 0 9px 28px;font-size:15px;color:var(--gray-700);border-top:1px solid var(--gray-200);}
+.cr-fit li:first-child{border-top:0;}
+.cr-fit li::before{content:'';position:absolute;left:2px;top:16px;width:10px;height:10px;border-radius:50%;background:var(--green-500);}
+.cr-fit>div:last-child li::before{background:transparent;border:2px solid var(--gray-500);width:8px;height:8px;}
+.cr-table{width:100%;border-collapse:collapse;font-size:15px;margin:18px 0;}
+.cr-table th,.cr-table td{text-align:left;vertical-align:top;padding:12px 14px;border-bottom:1px solid var(--gray-200);}
+.cr-table thead th{font-family:var(--font-head);font-size:14px;color:var(--blue-900);}
+.local-text .cr-sources{font-size:13.5px;}
+.cr-sources a{overflow-wrap:anywhere;}
+@media (max-width:900px){
+  .cr-hero-grid{grid-template-columns:1fr;gap:28px;}
+  .cr-hero-art{display:none;}
+}
+@media (max-width:640px){
+  .cr-schema-pair,.cr-fit{grid-template-columns:1fr;}
+  .cr-hero{padding-bottom:40px;}
+}
+.local-text ul{list-style:none;margin:0 0 18px;padding:0;}
+.local-text ul li{position:relative;padding:6px 0 6px 24px;color:var(--gray-700);}
+.local-text ul li::before{content:'';position:absolute;left:2px;top:14px;width:8px;height:8px;border-radius:50%;background:var(--green-500);}
+.local-text .cr-sources{margin-top:26px;}
