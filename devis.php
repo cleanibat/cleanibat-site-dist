@@ -26,4 +26,7 @@ if ($corps !== null) curl_setopt_array($c, [CURLOPT_POST => true, CURLOPT_POSTFI
 $r = curl_exec($c); $code = curl_getinfo($c, CURLINFO_RESPONSE_CODE);
 if ($r === false || $code < 200 || ($code >= 300 && $code < 400)) non(502, $corps === null ? 'Votre devis ne s’affiche pas pour le moment. Réessayez dans une minute.' : 'Votre réponse n’est peut-être pas arrivée. Réessayez dans une minute, sans crainte : elle ne comptera qu’une fois.');
 http_response_code($code); foreach ($recus as $k => $v) header("$k: $v"); header('X-Robots-Tag: noindex'); header('Referrer-Policy: no-referrer'); header('Cache-Control: no-store');
+// Le serveur du site remplace ces deux protections par les siennes (vu en ligne le 25/12/2026) : elles sont donc redites dans la page, où il ne touche pas.
+if (isset($recus['content-security-policy']) && strpos($recus['content-type'] ?? '', 'text/html') === 0 && ($i = strpos($r, '<meta charset="utf-8">')) !== false)
+  $r = substr_replace($r, '<meta http-equiv="Content-Security-Policy" content="' . htmlspecialchars($recus['content-security-policy'], ENT_COMPAT) . '"><meta name="referrer" content="no-referrer">', $i + 22, 0);
 echo $r;
