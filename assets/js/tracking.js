@@ -17,6 +17,8 @@
      remis à jour au clic sur un CTA et au moment de l'envoi)
    - Pousse des événements dans window.dataLayer pour Google Tag Manager :
      cta_click, phone_click, email_click.
+   - Signale les clics d'appel et de mail au compteur maison /clic.php :
+     anonyme, sans cookie, donc avec ou sans accord.
    - La conversion « Demande de devis » n'est PLUS poussée ici (elle partait
      à chaque clic sur Envoyer, même invalide) : elle part de merci.html
      (assets/js/lead.js), seulement après un envoi réussi.
@@ -301,6 +303,26 @@
       }
     });
   });
+
+  /* ---- Compteur maison (/clic.php) : page et genre du clic, rien d'autre.
+     Un double appui compte une fois. Page ouverte avec ?essai=1 (ou ?test=1,
+     comme le formulaire) : compté à part. ---- */
+  var dernierClic = {};
+  document.addEventListener("click", function (e) {
+    try {
+      var lien = e.target.closest('a[href^="tel:"], a[href^="mailto:"]');
+      if (!lien) return;
+      var genre = lien.protocol === "tel:" ? "tel" : "mail";
+      var maintenant = Date.now();
+      if (maintenant - (dernierClic[genre] || 0) < 2000) return;
+      dernierClic[genre] = maintenant;
+      var signal = new URLSearchParams("page=" + encodeURIComponent(window.location.pathname) + "&genre=" + genre);
+      if (/[?&](essai|test)=1(&|$)/.test(window.location.search)) signal.append("essai", "1");
+      navigator.sendBeacon("/clic.php", signal);
+    } catch (err) {
+      /* une panne du compteur ne gêne jamais l'appel */
+    }
+  }, true);
 
   /* ---- Ajout automatique des UTM courants sur les liens internes vers le
      devis, pour ne jamais perdre l'attribution même sans formulaire JS ---- */
